@@ -1,0 +1,24 @@
+{
+  "name": "leash",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.2.23",
+  "workspaces": ["apps/*", "packages/*"],
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "check": "biome check .",
+    "format": "biome format --write .",
+    "bootstrap": "bun scripts/bootstrap.ts",
+    "demo:up": "docker compose -p leash-demo -f demo/compose.yml up -d",
+    "demo:down": "docker compose -p leash-demo -f demo/compose.yml down"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.8",
+    "@types/bun": "1.4.5",
+    "turbo": "2.11.13",
+    "typescript": "6.0.3"
+  }
+}

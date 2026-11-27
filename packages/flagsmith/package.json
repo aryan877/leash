@@ -1,0 +1,8 @@
+{
+  "name": "@leash/flagsmith",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": { "typecheck": "tsc -p ." },
+  "dependencies": { "@leash/core": "workspace:*", "@flagsmith/nodejs": "9.4.0", "openapi-fetch": "0.17.0", "zod": "4.6.7" }
+}

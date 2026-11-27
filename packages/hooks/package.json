@@ -1,0 +1,9 @@
+{
+  "name": "@leash/hooks",
+  "private": true,
+  "type": "module",
+  "bin": { "leash": "./src/cli.ts" },
+  "exports": { ".": "./src/index.ts" },
+  "scripts": { "typecheck": "tsc -p .", "test": "bun test" },
+  "dependencies": { "@leash/core": "workspace:*", "zod": "4.6.7" }
+}
