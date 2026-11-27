@@ -1,0 +1,115 @@
+import {
+  type ActionInput,
+  type AgentTool,
+  type CapabilityId,
+  capabilities,
+  type DecisionOutcome,
+  type Finding,
+  type Grant,
+} from "@leash/core";
+import type { Status } from "@leash/ui";
+
+/** "claude-code@aryans-mac" → { name: "claude-code", host: "@aryans-mac" } */
+export function agentName(id: string) {
+  const at = id.indexOf("@");
+  return at > 0 ? { name: id.slice(0, at), host: id.slice(at) } : { name: id, host: "" };
+}
+
+export const toolLabels: Record<AgentTool, string> = {
+  "claude-code": "Claude Code",
+  codex: "Codex",
+  opencode: "OpenCode",
+  cursor: "Cursor",
+  other: "Script",
+};
+
+export const uniqueCapabilities = (findings: readonly Finding[]): CapabilityId[] => [
+  ...new Set(findings.map((f) => f.capability)),
+];
+
+const joinWords = (words: string[]) =>
+  words.length < 2 ? (words[0] ?? "") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
+
+/** "Read secrets and send data out" */
+export function capabilityLabels(findings: readonly Finding[]) {
+  const labels = uniqueCapabilities(findings).map((c, i) => {
+    const label = capabilities[c]?.label ?? c;
+    return i === 0 ? label : label.charAt(0).toLowerCase() + label.slice(1);
+  });
+  return joinWords(labels);
+}
+
+/** Longest grant a human may give for this set of findings. */
+export function maxGrantMinutes(findings: readonly Finding[]) {
+  const caps = uniqueCapabilities(findings).map((c) => capabilities[c]?.maxGrantMinutes ?? 15);
+  return caps.length ? Math.min(...caps) : 15;
+}
+
+/** 5 / 15 / 60 minutes, capped by maxGrantMinutes (the cap itself is offered when it falls between). */
+export function grantOptions(findings: readonly Finding[]) {
+  const cap = maxGrantMinutes(findings);
+  const options = [5, 15, 60].filter((m) => m <= cap);
+  if (!options.includes(cap) && cap < 60) options.push(cap);
+  return options.sort((a, b) => a - b);
+}
+
+export const outcomeStatus: Record<DecisionOutcome, Status> = {
+  allow: "allowed",
+  ask: "asked",
+  deny: "denied",
+};
+
+export interface ActionView {
+  /** Short verb tag for non-shell actions ("Read", "Write", "MCP", "POST"). */
+  verb?: string;
+  text: string;
+}
+
+export function describeAction(action: ActionInput): ActionView {
+  switch (action.kind) {
+    case "shell":
+      return { text: action.command ?? action.toolName };
+    case "file_read":
+      return { verb: "Read", text: action.path ?? action.toolName };
+    case "file_write":
+      return {
+        verb: action.toolName === "Edit" ? "Edit" : "Write",
+        text: action.path ?? action.toolName,
+      };
+    case "http":
+      return { verb: action.method?.toUpperCase() ?? "HTTP", text: action.url ?? action.toolName };
+    case "mcp":
+      return {
+        verb: "MCP",
+        text: `${action.toolName}${action.input ? ` ${JSON.stringify(action.input)}` : ""}`,
+      };
+  }
+}
+
+export const evidenceOf = (findings: readonly Finding[]) => findings.map((f) => f.evidence);
+
+export function grantState(grant: Grant, now = Date.now()): "active" | "revoked" | "expired" {
+  if (grant.revokedAt) return "revoked";
+  return Date.parse(grant.expiresAt) > now ? "active" : "expired";
+}
+
+/** Links into the self-hosted Flagsmith dashboard, derived from the gateway's `flagsmithUrl`. */
+export function flagsmithLinks(base: string | null) {
+  if (!base) return null;
+  const project = base.match(/^(.*\/project\/[^/?#]+)/)?.[1];
+  const sep = base.includes("?") ? "&" : "?";
+  return {
+    features: base,
+    feature: (flag: string) => `${base}${sep}search=${encodeURIComponent(flag)}`,
+    audit: project ? `${project}/audit-log` : base,
+  };
+}
+
+export const isToday = (iso: string, now = new Date()) => {
+  const d = new Date(iso);
+  return (
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  );
+};

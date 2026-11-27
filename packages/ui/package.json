@@ -2,9 +2,24 @@
   "name": "@leash/ui",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts", "./theme.css": "./src/theme.css" },
-  "scripts": { "typecheck": "tsc -p ." },
-  "dependencies": { "clsx": "2.1.1", "tailwind-merge": "3.7.1", "class-variance-authority": "0.7.1", "@radix-ui/react-slot": "1.5.0", "lucide-react": "1.82.0" },
-  "peerDependencies": { "react": "19.3.1" },
-  "devDependencies": { "@types/react": "19.3.3" }
+  "exports": {
+    ".": "./src/index.ts",
+    "./theme.css": "./src/theme.css"
+  },
+  "scripts": {
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "clsx": "2.1.1",
+    "tailwind-merge": "3.7.1",
+    "class-variance-authority": "0.7.1",
+    "@radix-ui/react-slot": "1.5.0",
+    "lucide-react": "1.82.0"
+  },
+  "peerDependencies": {
+    "react": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3"
+  }
 }

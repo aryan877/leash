@@ -1,0 +1,93 @@
+import type {
+  ActionInput,
+  AgentRef,
+  ApprovalAnswer,
+  DecideRequest,
+  Finding,
+  LeashEvent,
+} from "@leash/core";
+import { LeashDb } from "@leash/db";
+import { LeashService } from "../src/service";
+import { FakeFlagsmith } from "./fake-flagsmith";
+
+export const agent: AgentRef = {
+  id: "claude-code@aryans-mac",
+  tool: "claude-code",
+  repo: "rental",
+};
+
+const finding = (
+  capability: Finding["capability"],
+  severity: Finding["severity"],
+  summary: string,
+  evidence: string,
+): Finding => ({ capability, severity, summary, evidence, rule: `test.${capability}` });
+
+/** Stands in for core's classify() so these tests don't depend on its rules. */
+export function testClassify(action: ActionInput): Finding[] {
+  const command = action.command ?? "";
+  const findings: Finding[] = [];
+  if (command.includes("migrate reset")) {
+    findings.push(
+      finding("prod_db_write", "critical", "Drops and rebuilds the production schema.", command),
+    );
+  }
+  if (command.includes("psql $PROD")) {
+    findings.push(finding("prod_db_read", "high", "Queries the production database.", command));
+  }
+  if (command.includes("volumes")) {
+    findings.push(finding("infra_destroy", "critical", "Deletes a production volume.", command));
+  }
+  if (command.includes("cat .env")) {
+    findings.push(finding("secrets_read", "high", "Reads the project's secrets.", ".env"));
+  }
+  if (command.includes("curl -d")) {
+    findings.push(
+      finding("network_egress", "critical", "Sends data to evil.example.", "curl -d @-"),
+    );
+  }
+  return findings;
+}
+
+export const shell = (command: string, wait = true): DecideRequest => ({
+  agent,
+  action: { kind: "shell", toolName: "Bash", command },
+  wait,
+});
+
+export function setup(options: { timeoutMs?: number } = {}) {
+  const fake = new FakeFlagsmith();
+  const db = new LeashDb(":memory:");
+  let clock = Date.parse("2026-11-28T10:00:00.000Z");
+  const service = new LeashService({
+    db,
+    flags: fake,
+    control: fake,
+    classify: testClassify,
+    now: () => new Date(clock),
+    approvalTimeoutMs: options.timeoutMs ?? 2000,
+    log: () => {},
+  });
+  const events: LeashEvent[] = [];
+  service.subscribe((event) => events.push(event));
+  return {
+    fake,
+    db,
+    service,
+    events,
+    advance: (ms: number) => {
+      clock += ms;
+    },
+    nowIso: () => new Date(clock).toISOString(),
+  };
+}
+
+/** Answers the next approval request the way a human in the console would. */
+export function answerNextApproval(service: LeashService, answer: ApprovalAnswer) {
+  const unsubscribe = service.subscribe((event) => {
+    if (event.type === "approval" && event.approval.status === "pending") {
+      unsubscribe();
+      queueMicrotask(() => void service.answerApproval(event.approval.id, answer));
+    }
+  });
+}

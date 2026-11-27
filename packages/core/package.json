@@ -2,8 +2,18 @@
   "name": "@leash/core",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
-  "scripts": { "typecheck": "tsc -p .", "test": "bun test" },
-  "dependencies": { "zod": "4.6.7", "shell-quote": "1.12.0" },
-  "devDependencies": { "@types/shell-quote": "1.7.5" }
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "zod": "4.6.7",
+    "shell-quote": "1.12.0"
+  },
+  "devDependencies": {
+    "@types/shell-quote": "1.7.5"
+  }
 }

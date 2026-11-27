@@ -1,0 +1,4 @@
+@import "tailwindcss";
+@import "@leash/ui/theme.css";
+
+@source "../../../packages/ui/src";

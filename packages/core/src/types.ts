@@ -134,8 +134,18 @@ export const KillSwitchSchema = z.object({
 export type KillSwitch = z.infer<typeof KillSwitchSchema>;
 
 export const LeashEventSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("decision"), id: z.string(), at: z.string(), decision: DecisionSchema }),
-  z.object({ type: z.literal("approval"), id: z.string(), at: z.string(), approval: ApprovalSchema }),
+  z.object({
+    type: z.literal("decision"),
+    id: z.string(),
+    at: z.string(),
+    decision: DecisionSchema,
+  }),
+  z.object({
+    type: z.literal("approval"),
+    id: z.string(),
+    at: z.string(),
+    approval: ApprovalSchema,
+  }),
   z.object({ type: z.literal("grant"), id: z.string(), at: z.string(), grant: GrantSchema }),
   z.object({ type: z.literal("kill"), id: z.string(), at: z.string(), kill: KillSwitchSchema }),
 ]);
