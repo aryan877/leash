@@ -55,7 +55,9 @@ export const base = (p: string): string => {
   return parts[parts.length - 1] ?? p;
 };
 
-const envRef = (key: string): string => `$${key}`;
+/** Keeps variables by name. `${X:-default}` stays braced so its default can be expanded later. */
+const envRef = (key: string): string =>
+  /^[A-Za-z_][A-Za-z0-9_]*:?[-=+?]/.test(key) ? `\${${key}}` : `$${key}`;
 
 function words(text: string): { words: string[]; redirects: Redirect[]; here?: string } {
   let entries: ReturnType<typeof parse>;

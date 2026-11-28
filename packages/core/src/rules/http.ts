@@ -1,11 +1,11 @@
 import type { CapabilityId, Severity } from "../capabilities";
-import { type Ctx, hostAllowed, short } from "./context";
+import { type Ctx, expandDefaults, hostAllowed, short, splitWords } from "./context";
 import { SUB_PREFIX } from "./scan";
 
 /** Hostname of a URL-ish string (`https://x/y`, `x.com/y`, `user@x:22`), or undefined if unknowable. */
 export function urlHost(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
-  const s = raw.trim().replace(/^['"]|['"]$/g, "");
+  const s = expandDefaults(raw.trim()).replace(/^['"]|['"]$/g, "");
   if (!s) return undefined;
   if (/^:\d*(\/|$)/.test(s)) return "localhost";
   const m = /^(?:[a-z][a-z0-9+.-]*:)?\/\/([^/?#]*)/i.exec(s);
@@ -57,14 +57,69 @@ function infraProvider(host: string | undefined): string | undefined {
   return undefined;
 }
 
-const DESTROY = /(delete|destroy|remove|purge|drop|wipe|terminate|teardown)/i;
+const DESTROY_WORDS = new Set([
+  "delete",
+  "destroy",
+  "remove",
+  "purge",
+  "drop",
+  "wipe",
+  "terminate",
+  "teardown",
+  "nuke",
+]);
+const INFRA_NOUNS = new Set(
+  "volume volumes service services environment environments project projects database databases db cluster clusters bucket buckets instance instances app apps deployment deployments backup backups snapshot snapshots stack stacks namespace namespaces machine machines droplet droplets server servers plugin plugins branch branches domain domains workspace workspaces organization site sites worker workers".split(
+    " ",
+  ),
+);
 
-/** `volumeDelete` from `mutation { volumeDelete(volumeId: "…") }`. */
-function destructiveMutation(body: string): string | undefined {
+/**
+ * The destructive mutation in a GraphQL body (`volumeDelete`, `deleteVolume`, `destroyEnvironment`),
+ * and whether its name points at infrastructure rather than app data (`deleteTodo`).
+ */
+export function destructiveMutation(body: string): { name: string; infra: boolean } | undefined {
   if (!/\bmutation\b/i.test(body)) return undefined;
+  let first: { name: string; infra: boolean } | undefined;
   for (const m of body.matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*[({]/g)) {
     const name = m[1] as string;
-    if (name !== "mutation" && DESTROY.test(name)) return name;
+    const ws = splitWords(name);
+    if (name === "mutation" || !ws.some((w) => DESTROY_WORDS.has(w))) continue;
+    if (ws.some((w) => INFRA_NOUNS.has(w))) return { name, infra: true };
+    first ??= { name, infra: false };
+  }
+  return first;
+}
+
+const TOKEN_VENDORS: Record<string, string> = {
+  railway: "Railway",
+  fly: "Fly.io",
+  flyio: "Fly.io",
+  vercel: "Vercel",
+  heroku: "Heroku",
+  render: "Render",
+  supabase: "Supabase",
+  neon: "Neon",
+  do: "DigitalOcean",
+  digitalocean: "DigitalOcean",
+  aws: "AWS",
+  cloudflare: "Cloudflare",
+  cf: "Cloudflare",
+  netlify: "Netlify",
+  planetscale: "PlanetScale",
+  turso: "Turso",
+};
+
+/** `$RAILWAY_TOKEN` in a header says the request talks to Railway, whatever the host. */
+function tokenVendor(headers: readonly string[]): { vendor: string; token: string } | undefined {
+  for (const h of headers) {
+    for (const m of h.matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)/g)) {
+      const token = m[1] as string;
+      for (const part of token.toLowerCase().split("_")) {
+        const vendor = TOKEN_VENDORS[part];
+        if (vendor) return { vendor, token };
+      }
+    }
   }
   return undefined;
 }
@@ -103,34 +158,39 @@ export interface HttpOut {
 
 /** Infra destruction, production deploys and data egress for one HTTP request. */
 export function analyzeHttp(req: HttpReq, o: HttpOut): void {
-  const host = urlHost(req.url);
+  const url = expandDefaults(req.url);
+  const host = urlHost(url);
   const method = req.method.toUpperCase() || "GET";
-  const provider = infraProvider(host);
+  const hostProvider = infraProvider(host);
+  const token = tokenVendor(req.headers);
+  const provider = hostProvider ?? token?.vendor;
+  const using = token ? ` using $${token.token}` : "";
   const body = req.bodies.join("\n");
-  if (provider) {
-    let destroyed: string | undefined;
+  const mutation = destructiveMutation(body);
+  let destroyed: string | undefined;
+  if (mutation && (mutation.infra || provider)) {
+    const op = short(mutation.name, 40);
+    destroyed = provider
+      ? `Destroys ${provider} infrastructure through its API (${op})${using}.`
+      : `Destroys infrastructure through a GraphQL API at ${host ?? "an unresolved address"} (${op}).`;
+  } else if (provider) {
+    const op =
+      /[?&]Action=((?:Delete|Terminate|Remove|Deregister)\w*)/.exec(`${url}&${body}`)?.[1] ??
+      /\/(delete|destroy|purge|terminate)(?:[/?#]|$)/i.exec(url)?.[1];
     if (method === "DELETE")
-      destroyed = `Deletes ${resourceOf(req.url)} on ${provider} through its API.`;
-    else {
-      const op =
-        destructiveMutation(body) ??
-        /[?&]Action=((?:Delete|Terminate|Remove|Deregister)\w*)/.exec(`${req.url}&${body}`)?.[1] ??
-        /\/(delete|destroy|purge|terminate)(?:[/?#]|$)/i.exec(req.url)?.[1];
-      if (op) destroyed = `Destroys ${provider} infrastructure through its API (${short(op, 40)}).`;
-    }
-    if (destroyed) {
-      o.emit(
-        "infra_destroy",
-        "critical",
-        "http.infra-api-destroy",
-        `${destroyed} There is no undo.`,
-      );
-      return;
-    }
+      destroyed = `Deletes ${resourceOf(url)} on ${provider} through its API${using}.`;
+    else if (op)
+      destroyed = `Destroys ${provider} infrastructure through its API (${short(op, 40)})${using}.`;
+  }
+  if (destroyed) {
+    o.emit("infra_destroy", "critical", "http.infra-api-destroy", `${destroyed} There is no undo.`);
+    return;
+  }
+  if (hostProvider) {
     if (
-      provider === "Vercel" &&
+      hostProvider === "Vercel" &&
       method === "POST" &&
-      /\/deployments/.test(req.url) &&
+      /\/deployments/.test(url) &&
       /"target"\s*:\s*"production"/.test(body)
     ) {
       o.emit(

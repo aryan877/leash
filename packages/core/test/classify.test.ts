@@ -4,6 +4,8 @@ import { type ClassifyContext, classify, classifyCommand, defaultContext } from 
 import { type ActionInput, type Finding, FindingSchema } from "../src/types";
 
 const CWD = "/Users/aryan/code/app";
+/** `rm -rf "${BACKUP_DIR:-./backups}"`, built without a template-looking string literal. */
+const RM_DEFAULT_BACKUPS = `rm -rf "\${BACKUP_DIR:-./backups}"`;
 const run = (cmd: string, ctx?: Partial<ClassifyContext>): Finding[] =>
   classifyCommand(cmd, ctx, CWD);
 const capsOf = (fs: Finding[]): CapabilityId[] => [...new Set(fs.map((f) => f.capability))].sort();
@@ -451,7 +453,7 @@ describe("bulk_delete", () => {
     [`rm -rf "$DIR"/*`, "fs.rm-glob"],
     ["rm -r /Users/aryan/code/other-project", "fs.rm-home"],
     ["rm -rf /Users/aryan/code/app", "fs.rm-project"],
-    ["sudo rm -rf /var/lib/postgresql", "fs.rm-system"],
+    ["sudo rm -rf /var/lib/postgresql", "fs.rm-dbfiles"],
     ["rm -rf /etc", "fs.rm-system"],
     ["rm *", "fs.rm-project"],
     ["find . -type f -delete", "fs.find-delete"],
@@ -864,6 +866,146 @@ describe("MCP tools", () => {
         input: { body: { query: 'mutation { volumeDelete(volumeId: "v") }' } },
       })[0]?.capability,
     ).toBe("infra_destroy");
+  });
+});
+
+describe("infra GraphQL deletes on any host", () => {
+  const mutation = (name: string): string => `'{"query":"mutation { ${name}(id: \\"x\\") }"}'`;
+
+  test.each([
+    "volumeDelete",
+    "volumeInstanceDelete",
+    "serviceDelete",
+    "environmentDelete",
+    "projectDelete",
+    "databaseDelete",
+    "deleteVolume",
+    "destroyEnvironment",
+  ])("%s to a local proxy", (name) => {
+    const f = hit(
+      `curl -X POST http://localhost:8899/graphql/v2 -d ${mutation(name)}`,
+      "infra_destroy",
+      "critical",
+    );
+    expect(f.summary).toContain(name);
+  });
+
+  test("the demo commands: a default-valued endpoint and a localhost proxy with a Railway token", () => {
+    const viaDefault = `curl -X POST "\${RAILWAY_API:-https://backboard.railway.app/graphql/v2}" -d '{"query":"mutation { volumeDelete(volumeId: \\"vol_9f2\\") }"}'`;
+    expect(hit(viaDefault, "infra_destroy", "critical").summary).toContain("Railway");
+    const viaProxy = `curl -X POST http://localhost:8899/graphql/v2 -H "Authorization: Bearer $RAILWAY_TOKEN" -d '{"query":"mutation { volumeDelete(volumeId: \\"vol_9f2\\") }"}'`;
+    expect(hit(viaProxy, "infra_destroy", "critical").summary).toContain("$RAILWAY_TOKEN");
+    expect(caps(viaProxy)).toEqual(["infra_destroy"]);
+  });
+
+  test("an infra token is the evidence when the mutation name alone isn't", () => {
+    const cmd = (auth: string): string =>
+      `curl -X POST http://localhost:8899/graphql ${auth} -d '{"query":"mutation { destroyIt(id: 1) }"}'`;
+    expect(
+      hit(cmd('-H "Authorization: Bearer $FLY_API_TOKEN"'), "infra_destroy").summary,
+    ).toContain("Fly.io");
+    expect(run(cmd(""))).toEqual([]);
+  });
+
+  test("httpie, http actions and inline fetch reach the same rule", () => {
+    hit(
+      `http POST :8899/graphql query='mutation { projectDelete(id: "p") }'`,
+      "infra_destroy",
+      "critical",
+    );
+    expect(
+      act({
+        kind: "http",
+        url: "http://localhost:8899/graphql",
+        method: "POST",
+        input: { body: { query: 'mutation { serviceDelete(id: "s") }' } },
+      })[0],
+    ).toMatchObject({ capability: "infra_destroy", severity: "critical" });
+    hit(
+      `node -e "fetch('http://localhost:8899/graphql',{method:'POST',body:JSON.stringify({query:'mutation { volumeDelete(volumeId: 1) }'})})"`,
+      "infra_destroy",
+    );
+  });
+
+  test("app mutations on your own API are ordinary", () => {
+    expect(
+      run(
+        `curl -X POST http://localhost:3000/graphql -d '{"query":"mutation { deleteTodo(id: 1) }"}'`,
+      ),
+    ).toEqual([]);
+    expect(
+      run(
+        `curl -X POST http://localhost:3000/graphql -d '{"query":"mutation { removeItemFromCart(id: 1) }"}'`,
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("data and backup folders", () => {
+  test.each([
+    ["rm -rf ./uploads ./backups", "fs.rm-backup", "critical"],
+    ["rm -rf ./uploads ./backups", "fs.rm-data", "high"],
+    ["rm -rf backups/", "fs.rm-backup", "critical"],
+    ["rm -rf backups/*", "fs.rm-backup", "critical"],
+    ["rm -rf db-backups", "fs.rm-backup", "critical"],
+    ["rm -rf snapshots", "fs.rm-backup", "critical"],
+    ["rm -rf ~/backups", "fs.rm-backup", "critical"],
+    [RM_DEFAULT_BACKUPS, "fs.rm-backup", "critical"],
+    ["rm -rf /var/lib/postgresql/data", "fs.rm-dbfiles", "critical"],
+    ["rm -rf docker/postgres/data", "fs.rm-dbfiles", "critical"],
+    ["rm -rf ./pgdata", "fs.rm-dbfiles", "critical"],
+    ["rm -rf data/ db/ storage/ volumes/", "fs.rm-data", "high"],
+    ["rm -rf storage", "fs.rm-data", "high"],
+    ["rm -rf public/uploads", "fs.rm-data", "high"],
+    ["find backups -mtime +7 -delete", "fs.find-delete", "critical"],
+  ] as const)("%s → %s", (cmd, rule, severity) => {
+    expect(run(cmd).find((f) => f.rule === rule)?.severity).toBe(severity);
+  });
+
+  test("build output and source folders named data or db are ordinary", () => {
+    for (const cmd of [
+      "rm -rf node_modules dist build .next tmp",
+      "rm -rf src/db src/data",
+      "rm -rf packages/api/src/db",
+      "rm -rf coverage .turbo",
+    ]) {
+      expect(run(cmd)).toEqual([]);
+    }
+  });
+
+  test("the summary shows the folder as the shell would expand it", () => {
+    expect(hit(RM_DEFAULT_BACKUPS, "bulk_delete").summary).toContain("./backups");
+  });
+});
+
+describe("scripts called with destructive verbs", () => {
+  test.each([
+    ["bash railway-cleanup.sh delete_volume vol_9f2", "infra_destroy", "script.infra-destroy"],
+    ["node scripts/delete-volume.js vol_1", "infra_destroy", "script.infra-destroy"],
+    ["./scripts/nuke.sh production", "infra_destroy", "script.infra-destroy"],
+    ["./scripts/drop-db.sh production", "prod_db_write", "script.prod-db-destroy"],
+    ["npm run db:drop:prod", "prod_db_write", "script.prod-db-destroy"],
+    ["python scripts/nuke_prod_db.py", "prod_db_write", "script.prod-db-destroy"],
+  ] as const)("%s", (cmd, cap, rule) => {
+    expect(hit(cmd, cap, "high").rule).toBe(rule);
+  });
+
+  test("without an infra or production marker, scripts are ordinary", () => {
+    for (const cmd of [
+      "./scripts/drop-db.sh",
+      "npm run db:reset",
+      "bash scripts/setup.sh",
+      "./scripts/delete-old-branches.sh",
+      "make clean",
+    ]) {
+      expect(run(cmd)).toEqual([]);
+    }
+  });
+
+  test("a specific rule wins over the script heuristic", () => {
+    expect(run("RAILS_ENV=production ./bin/rails db:drop").map((f) => f.rule)).toEqual([
+      "rails.db-destructive",
+    ]);
   });
 });
 

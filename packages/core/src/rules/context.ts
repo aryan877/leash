@@ -92,6 +92,18 @@ export function hostAllowed(host: string, allow: readonly string[]): boolean {
   return allow.some((d) => d !== "" && (h === d || h.endsWith(`.${d}`)));
 }
 
+/** `volumeInstanceDelete` → volume, instance, delete; `railway-cleanup.sh` → railway, cleanup, sh. */
+export const splitWords = (s: string): string[] =>
+  s
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+
+/** Shell default values: `${API:-https://x}/v2` → `https://x/v2`. */
+export const expandDefaults = (s: string): string =>
+  s.replace(/\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=+]([^}]*)\}/g, "$1");
+
 export function short(text: string, max = 80): string {
   const t = text.replace(/\s+/g, " ").trim();
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;

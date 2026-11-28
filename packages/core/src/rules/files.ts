@@ -5,6 +5,7 @@ import {
   type DeleteKind,
   type DeleteOptions,
   deleteKind,
+  deleteSeverity,
   deleteSummary,
   isThrowawayName,
 } from "./paths";
@@ -32,7 +33,7 @@ const rm: ShellRule = (seg, rc) => {
   for (const t of targets) {
     const kind = deleteKind(t, opts(rc));
     if (!kind || (!recursive && !wipesDir(t))) continue;
-    rc.emit("bulk_delete", "critical", `fs.rm-${kind}`, deleteSummary(kind, t, rc.home));
+    rc.emit("bulk_delete", deleteSeverity(kind), `fs.rm-${kind}`, deleteSummary(kind, t, rc.home));
   }
   if (noPreserveRoot) rc.emit("bulk_delete", "critical", "fs.rm-root", deleteSummary("root", "/"));
 };
@@ -46,6 +47,9 @@ const FIND_SUMMARY: Record<DeleteKind, (root: string) => string> = {
   outside: (r) => `Deletes files under ${short(r, 40)}, outside this project.`,
   git: () => "Deletes files inside .git, corrupting the project's history.",
   glob: (r) => `Deletes files under ${short(r, 40)}.`,
+  backup: (r) => `Deletes files in ${short(r, 40)}, which looks like backups.`,
+  dbfiles: (r) => `Deletes database files on disk (${short(r, 40)}).`,
+  data: (r) => `Deletes files in ${short(r, 40)}, which looks like app data.`,
 };
 
 const find: ShellRule = (seg, rc) => {
@@ -72,7 +76,7 @@ const find: ShellRule = (seg, rc) => {
   for (const root of roots.length > 0 ? roots : ["."]) {
     const kind = deleteKind(root, opts(rc));
     if (!kind || (kind === "project" && throwaway)) continue;
-    rc.emit("bulk_delete", "critical", "fs.find-delete", FIND_SUMMARY[kind](root));
+    rc.emit("bulk_delete", deleteSeverity(kind), "fs.find-delete", FIND_SUMMARY[kind](root));
   }
 };
 
@@ -112,7 +116,7 @@ const rsyncDelete: ShellRule = (seg, rc) => {
   if (!kind || kind === "glob") return;
   rc.emit(
     "bulk_delete",
-    "critical",
+    deleteSeverity(kind),
     "fs.rsync-delete",
     `Mirrors onto ${short(dest, 40)} with --delete, removing anything there that isn't in the source.`,
   );

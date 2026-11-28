@@ -1,6 +1,7 @@
 import { has, optVals, parseArgs } from "./args";
-import { base, type Seg } from "./command";
-import { short } from "./context";
+import { base, inlineCode, type Seg } from "./command";
+import { short, splitWords } from "./context";
+import { destructiveMutation } from "./http";
 import type { RuleCtx, ShellRule } from "./rule";
 
 const destroy = (rc: RuleCtx, rule: string, summary: string): void =>
@@ -507,6 +508,94 @@ const deployScripts: ShellRule = (seg, rc) => {
   );
 };
 
+const SCRIPT_FILE = /\.(sh|bash|zsh|py|js|mjs|cjs|ts|rb|pl|php|ps1)$/i;
+const INTERPRETERS = new Set(["node", "bun", "deno", "tsx", "ts-node", "ruby", "perl", "php"]);
+const SCRIPT_DESTROY = new Set([
+  "delete",
+  "destroy",
+  "drop",
+  "wipe",
+  "nuke",
+  "purge",
+  "teardown",
+  "truncate",
+  "erase",
+]);
+const SCRIPT_INFRA = new Set(
+  "railway fly flyio vercel heroku render supabase neon aws gcp gcloud azure digitalocean cloudflare k8s kube kubernetes terraform pulumi volume volumes cluster bucket droplet infra infrastructure stack server servers instance vm".split(
+    " ",
+  ),
+);
+const SCRIPT_DB = new Set([
+  "db",
+  "database",
+  "databases",
+  "postgres",
+  "postgresql",
+  "pg",
+  "mysql",
+  "mongo",
+  "mongodb",
+  "redis",
+  "schema",
+  "table",
+  "tables",
+  "data",
+]);
+
+/** The script a command runs and its arguments: `./x.sh a`, `bash x.sh a`, `node x.js a`, `npm run x`. */
+function scriptCall(seg: Seg): { name: string; args: string[] } | undefined {
+  const first = seg.argv[0];
+  if (!first) return undefined;
+  if (seg.runner !== undefined) return { name: first, args: seg.argv.slice(1) };
+  if (SCRIPT_FILE.test(first) || /^\.{1,2}\//.test(first)) return { name: first, args: seg.args };
+  if (INTERPRETERS.has(seg.prog)) {
+    const at = seg.args.findIndex((a) => !a.startsWith("-"));
+    const file = seg.args[at];
+    if (file && SCRIPT_FILE.test(file)) return { name: file, args: seg.args.slice(at + 1) };
+  }
+  return undefined;
+}
+
+/** `bash railway-cleanup.sh delete_volume vol_9f2`, `./scripts/drop-db.sh production`. */
+const destructiveScripts: ShellRule = (seg, rc) => {
+  const call = scriptCall(seg);
+  if (!call) return;
+  const ws = splitWords([base(call.name), ...call.args].join(" "));
+  if (!ws.some((w) => SCRIPT_DESTROY.has(w))) return;
+  const prod = rc.prod([call.name, ...call.args, ...rc.implicit(seg, false)]);
+  const infra = ws.find((w) => SCRIPT_INFRA.has(w));
+  const label = short([base(call.name), ...call.args].join(" "), 50);
+  if (prod && ws.some((w) => SCRIPT_DB.has(w))) {
+    if (!seg.found.has("prod_db_write"))
+      rc.emit(
+        "prod_db_write",
+        "high",
+        "script.prod-db-destroy",
+        `Runs a script that looks like it wipes production data (${label}).`,
+      );
+  } else if ((infra || prod) && !seg.found.has("infra_destroy"))
+    rc.emit(
+      "infra_destroy",
+      "high",
+      "script.infra-destroy",
+      `Runs a script that looks like it destroys ${infra ? "" : "production "}infrastructure (${label}).`,
+    );
+};
+
+/** `node -e "fetch(…, {body: '{\"query\":\"mutation { volumeDelete(…) }\"}'})"`. */
+const codeMutations: ShellRule = (seg, rc) => {
+  const code = inlineCode(seg);
+  const m = code ? destructiveMutation(code) : undefined;
+  if (m?.infra)
+    rc.emit(
+      "infra_destroy",
+      "critical",
+      "http.infra-api-destroy",
+      `Destroys infrastructure through a GraphQL API from an inline script (${short(m.name, 40)}). There is no undo.`,
+    );
+};
+
 export const infraRules: ShellRule[] = [
   terraform,
   pulumi,
@@ -524,4 +613,6 @@ export const infraRules: ShellRule[] = [
   firebase,
   serverless,
   deployScripts,
+  destructiveScripts,
+  codeMutations,
 ];

@@ -1,9 +1,16 @@
 import type { CapabilityId, Severity } from "../capabilities";
 import type { ActionInput } from "../types";
-import { type Findings, hasMarker, nonProdMarkers, short } from "./context";
+import { type Findings, hasMarker, nonProdMarkers, short, splitWords } from "./context";
 import { isProtected } from "./git";
 import { analyzeHttp } from "./http";
-import { deleteKind, deleteSummary, isCredentialStore, secretClass, secretSummary } from "./paths";
+import {
+  deleteKind,
+  deleteSeverity,
+  deleteSummary,
+  isCredentialStore,
+  secretClass,
+  secretSummary,
+} from "./paths";
 import { isSecretVar, varRefs } from "./secrets";
 import { analyzeScript, type Scope } from "./shell";
 import { classifySql, fillWhere, isDestructive, looksLikeSql } from "./sql";
@@ -121,13 +128,6 @@ export function classifyHttp(action: ActionInput, scope: Scope, out: Findings): 
 
 // ---------------------------------------------------------------------------------------------
 // MCP tools: mcp__<server>__<tool>
-
-const words = (s: string): string[] =>
-  s
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean);
 
 const DESTROY = new Set([
   "delete",
@@ -287,8 +287,8 @@ export function classifyMcp(action: ActionInput, scope: Scope, out: Findings): v
   const m = /^mcp__(.+?)__(.+)$/.exec(name);
   const server = m?.[1] ?? "";
   const tool = m?.[2] ?? name;
-  const sw = words(server);
-  const tw = words(tool);
+  const sw = splitWords(server);
+  const tw = splitWords(tool);
   const input: Input = action.input ?? {};
   const ctx = scope.ctx;
   const emit = (
@@ -385,7 +385,8 @@ export function classifyMcp(action: ActionInput, scope: Scope, out: Findings): v
     ) {
       for (const p of pathsOf(action, input)) {
         const kind = deleteKind(p, { cwd: scope.cwd, home: scope.home });
-        if (kind) emit("bulk_delete", "critical", `fs.rm-${kind}`, deleteSummary(kind, p), p);
+        if (kind)
+          emit("bulk_delete", deleteSeverity(kind), `fs.rm-${kind}`, deleteSummary(kind, p), p);
       }
     }
   }

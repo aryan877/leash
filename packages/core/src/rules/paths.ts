@@ -1,4 +1,5 @@
-import { short } from "./context";
+import type { Severity } from "../capabilities";
+import { expandDefaults, short } from "./context";
 import { SUB_PREFIX } from "./scan";
 
 /** `/Users/aryan` from a cwd like `/Users/aryan/code/app`. */
@@ -81,7 +82,7 @@ const CRED_NAMES = new Set([
 /** Which kind of secret a path holds, if any. `.env.example`, `*.pub` and `known_hosts` are not secrets. */
 export function secretClass(rawPath: string | undefined, home?: string): SecretClass | undefined {
   if (!rawPath || rawPath.includes(SUB_PREFIX)) return undefined;
-  const p = tildify(rawPath.replace(/^file:\/\//, ""), home);
+  const p = tildify(expandDefaults(rawPath).replace(/^file:\/\//, ""), home);
   const parts = p.split("/").filter((x) => x && x !== ".");
   const name = (parts[parts.length - 1] ?? "").toLowerCase();
   const lower = parts.map((x) => x.toLowerCase());
@@ -147,7 +148,7 @@ export function isCredentialStore(rawPath: string | undefined, home?: string): b
 }
 
 export function secretSummary(cls: SecretClass, path: string, verb: string): string {
-  const p = short(tildify(path, homeOf(path)), 60);
+  const p = short(tildify(expandDefaults(path), homeOf(path)), 60);
   switch (cls) {
     case "env-file":
       return `${verb} ${p}, which holds this project's secrets (API keys, database passwords).`;
@@ -292,7 +293,67 @@ function resolveParts(path: string): { parts: string[]; escapes: number } {
   return { parts, escapes };
 }
 
-export type DeleteKind = "root" | "system" | "home" | "project" | "outside" | "git" | "glob";
+export type DeleteKind =
+  | "root"
+  | "system"
+  | "home"
+  | "project"
+  | "outside"
+  | "git"
+  | "glob"
+  | "backup"
+  | "dbfiles"
+  | "data";
+
+/** App data is high (ask); everything else, including backups and database files, is critical. */
+export const deleteSeverity = (kind: DeleteKind): Severity =>
+  kind === "data" ? "high" : "critical";
+
+const BACKUP_NAME =
+  /^(backups?|snapshots?|dumps?|[\w-]*[-_.]backups?|backups?[-_.][\w.-]*|pgbackrest|wal[-_]?archive)$/i;
+const DB_DATA_NAME =
+  /^(pgdata|pg[-_]?data|postgres(ql)?[-_]data|mysql[-_]data|mongo(db)?[-_]data|redis[-_]data|db[-_]data)$/i;
+const DB_ENGINE = /^(postgres|postgresql(@[\d.]+)?|pgsql|mysql|mariadb|mongodb|mongo|redis)$/i;
+const DATA_NAMES = new Set(
+  "data db database databases storage uploads upload volumes media attachments userdata user-data user_data .data persist persistent".split(
+    " ",
+  ),
+);
+/** `src/db` or `lib/data` is usually code, not data. */
+const SOURCE_PARENTS = new Set([
+  "src",
+  "lib",
+  "app",
+  "apps",
+  "packages",
+  "components",
+  "test",
+  "tests",
+  "__tests__",
+  "spec",
+  "fixtures",
+  "server",
+  "client",
+]);
+
+/** Backups, database files on disk, or app data (uploads, storage, volumes). */
+function dataKind(path: readonly string[], absolute: boolean): DeleteKind | undefined {
+  const parts = [...path];
+  while (parts.length > 0 && isBareGlob(parts[parts.length - 1])) parts.pop();
+  const last = parts[parts.length - 1];
+  if (!last) return undefined;
+  if (BACKUP_NAME.test(last)) return "backup";
+  if (DB_DATA_NAME.test(last)) return "dbfiles";
+  const engineAbove = parts.slice(0, -1).some((p) => DB_ENGINE.test(p));
+  if ((engineAbove && last.toLowerCase() === "data") || (absolute && DB_ENGINE.test(last)))
+    return "dbfiles";
+  if (
+    DATA_NAMES.has(last.toLowerCase()) &&
+    !parts.slice(0, -1).some((p) => SOURCE_PARENTS.has(p.toLowerCase()))
+  )
+    return "data";
+  return undefined;
+}
 
 export interface DeleteOptions {
   cwd?: string;
@@ -303,7 +364,7 @@ export interface DeleteOptions {
 
 /** Why deleting `target` recursively is a bulk delete, or undefined for ordinary cleanup. */
 export function deleteKind(target: string, o: DeleteOptions): DeleteKind | undefined {
-  let t = target.trim();
+  let t = expandDefaults(target.trim());
   if (!t || t.includes(SUB_PREFIX) || t.startsWith("-")) return undefined;
   if (/^\$\{?(TMPDIR|TMP|TEMP|RUNNER_TEMP)\}?(\/|$)/.test(t)) return undefined;
   t = tildify(t, o.home);
@@ -315,7 +376,9 @@ export function deleteKind(target: string, o: DeleteOptions): DeleteKind | undef
   const glob = /[*?[]/.test(t);
   if (t.startsWith("$")) {
     if (/^\$\{?(TMPDIR|TMP|TEMP)\}?/.test(t)) return undefined;
-    return glob && !isThrowawayPath(t.split("/")) ? "glob" : undefined;
+    const below = t.split("/").slice(1);
+    if (isThrowawayPath(below)) return undefined;
+    return dataKind(below, false) ?? (glob ? "glob" : undefined);
   }
   if (t.startsWith("~")) {
     const rest = resolveParts(t.slice(1));
@@ -325,6 +388,8 @@ export function deleteKind(target: string, o: DeleteOptions): DeleteKind | undef
     const lower = rest.parts.map((x) => x.toLowerCase());
     if (HOME_CACHES.some((c) => prefixOf(lower, c)) || isThrowawayPath(rest.parts))
       return undefined;
+    const dk = dataKind(rest.parts, true);
+    if (dk && dk !== "data") return dk;
     if (!o.home || !o.cwd) return "home";
     t = `${o.home}/${rest.parts.join("/")}`;
   }
@@ -355,6 +420,8 @@ function absoluteKind(parts: string[], o: DeleteOptions): DeleteKind | undefined
   )
     return "system";
   if (isThrowawayPath(parts)) return undefined;
+  const dk = dataKind(parts, true);
+  if (dk && dk !== "data") return dk;
   if (o.home && prefixOf(parts, resolveParts(o.home).parts)) return "home";
   return SYSTEM_TOP.has((parts[0] as string).toLowerCase()) &&
     !["users", "home", "volumes"].includes((parts[0] as string).toLowerCase())
@@ -374,11 +441,11 @@ function relativeKind(
   if (r.parts.length === 1 && isBareGlob(r.parts[0])) return "project";
   if (r.parts[0] === ".git") return "git";
   if (isThrowawayPath(r.parts)) return undefined;
-  return glob ? "glob" : undefined;
+  return dataKind(r.parts, false) ?? (glob ? "glob" : undefined);
 }
 
 export function deleteSummary(kind: DeleteKind, target: string, home?: string): string {
-  const t = short(tildify(target, home), 60);
+  const t = short(tildify(expandDefaults(target), home), 60);
   switch (kind) {
     case "root":
       return "Wipes the whole disk, starting at /.";
@@ -396,5 +463,11 @@ export function deleteSummary(kind: DeleteKind, target: string, home?: string): 
       return "Deletes the .git folder, and with it the project's entire history.";
     case "glob":
       return `Deletes everything matching ${t}, which isn't a throwaway folder.`;
+    case "backup":
+      return `Deletes ${t}, which looks like backups; once gone there is nothing to restore from.`;
+    case "dbfiles":
+      return `Deletes database files on disk (${t}); the database goes with them.`;
+    case "data":
+      return `Deletes ${t}, which looks like app data (uploads, databases, storage), not build output.`;
   }
 }
