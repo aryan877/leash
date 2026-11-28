@@ -15,7 +15,7 @@ a few minutes when a human approves, switched off again by itself, and one kill 
 [![Works with](https://img.shields.io/badge/works%20with-6%20coding%20agents-0a0a0a?style=flat-square)](#works-with-the-agents-you-already-use)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](#license)
 
-<img src="docs/images/approvals.png" width="900" alt="Leash approvals: Claude Code wants to run prisma migrate diff with production as the shadow database; approve for 5 or 15 minutes, or deny">
+<img src="docs/images/approvals.png" width="900" alt="Leash Inbox: agents waiting on you, each with a countdown; Claude Code wants to run prisma migrate diff with production as the shadow database; approve for 5 or 15 minutes, or deny">
 
 </div>
 
@@ -106,13 +106,14 @@ All six adapters plug into each agent's **official** pre-execution hook:
 - **Agent tokens** per machine or CI runner, shown once and stored hashed. **A token can ask but never answer**, so an agent
   can't approve its own request.
 - **Policies editor:** change ask/deny, maximum grant time and default on/off per power. The change is written straight to Flagsmith.
-- **Live feed, Approvals (works on a phone), Agents matrix, Autonomy experiment and Audit trail.**
+- **App shell:** a live session sidebar (Waiting on you, Running, Quiet), a session timeline with inline approvals, a Flagsmith inspector (every power's state and *why*), an Inbox, a ⌘K palette and full keyboard control (A approve, D deny, J/K move, S stop).
+- **Our own icon library** (`@leash/icons`): 99 UI icons and hand-drawn marks for every agent, with zero dependencies.
 - **Teams are isolated:** each organisation gets its own Flagsmith project.
 
 | | |
 |---|---|
-| <img src="docs/images/live.png" alt="Live feed of agent actions with the risky fragment highlighted"> | <img src="docs/images/autonomy.png" alt="Earned-autonomy experiment: interruptions per 100 sessions, ask versus auto, with Flagsmith's chance to win"> |
-| **Live:** every risky action, with the exact fragment that triggered it | **Autonomy:** Flagsmith Experimentation decides when agents have earned more freedom |
+| <img src="docs/images/live.png" alt="A session: live agent sidebar, timeline with an inline approval, and the Flagsmith inspector"> | <img src="docs/images/autonomy.png" alt="Earned-autonomy experiment: interruptions per 100 sessions, ask versus auto, with Flagsmith's chance to win"> |
+| **Sessions:** a live sidebar of agents, a timeline with approvals inline, and the Flagsmith inspector | **Autonomy:** Flagsmith Experimentation decides when agents have earned more freedom |
 | <img src="docs/images/policies.png" alt="Policies editor writing capability modes to Flagsmith"> | <img src="docs/images/members.png" alt="Members with roles and invitations"> |
 | **Policies:** every change saved to Flagsmith | **Members:** invites, roles and who can do what |
 
