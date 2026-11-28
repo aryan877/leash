@@ -2,6 +2,15 @@
 
 import { type AutonomyExperiment, capabilities, flagFor } from "@leash/core";
 import {
+  ArrowRightIcon,
+  ArrowUpRightIcon,
+  CheckIcon,
+  FlaskIcon,
+  ShieldAlertIcon,
+  ShieldCheckIcon,
+  SparkleIcon,
+} from "@leash/icons";
+import {
   Button,
   Card,
   cn,
@@ -22,15 +31,6 @@ import {
   TableHeader,
   TableRow,
 } from "@leash/ui";
-import {
-  ArrowRight,
-  ArrowUpRight,
-  Check,
-  FlaskConical,
-  ShieldCheck,
-  ShieldX,
-  Sparkles,
-} from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { GatewayError } from "@/lib/api";
 import { flagsmithLinks } from "@/lib/format";
@@ -219,7 +219,7 @@ function Showdown({ ask, auto }: { ask?: Arm; auto?: Arm }) {
     <Card className="grid overflow-hidden md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
       <ArmSide arm={ask} name="Ask" caption="control" accent={false} />
       <div className="flex items-center justify-center gap-3 border-y px-5 py-3 md:flex-col md:border-x md:border-y-0 md:px-6">
-        <ArrowRight className="size-5 text-gray-700 max-md:rotate-90" aria-hidden />
+        <ArrowRightIcon className="size-5 text-gray-700 max-md:rotate-90" aria-hidden />
         {delta !== null ? (
           <span
             className={cn(
@@ -268,7 +268,7 @@ function Verdict({ experiment }: { experiment: AutonomyExperiment }) {
   if (!r) {
     return (
       <Card className="flex flex-wrap items-center gap-3 px-5 py-4 text-13 text-gray-900">
-        <FlaskConical className="size-4 text-gray-900" aria-hidden />
+        <FlaskIcon className="size-4 text-gray-900" aria-hidden />
         Flagsmith hasn't published a result yet. The numbers here are Leash's own counts; the chance
         to win appears once Flagsmith has enough sessions in each arm.
       </Card>
@@ -298,7 +298,7 @@ function Verdict({ experiment }: { experiment: AutonomyExperiment }) {
           </span>
           {p >= WIN_THRESHOLD ? (
             <span className="mb-1 inline-flex h-6 items-center gap-1 rounded-full bg-green-200 px-2 font-medium text-12 text-green-900">
-              <Check className="size-3" aria-hidden /> Auto is winning
+              <CheckIcon className="size-3" aria-hidden /> Auto is winning
             </span>
           ) : (
             <span className="mb-1 inline-flex h-6 items-center rounded-full bg-gray-alpha-200 px-2 font-medium text-12 text-gray-900">
@@ -337,11 +337,11 @@ function Verdict({ experiment }: { experiment: AutonomyExperiment }) {
           <span className="font-semibold text-20 text-gray-700">Not reported</span>
         ) : r.guardrailOk ? (
           <span className="inline-flex items-center gap-2 font-semibold text-20 text-green-900">
-            <ShieldCheck className="size-6" aria-hidden /> Holding
+            <ShieldCheckIcon className="size-6" aria-hidden /> Holding
           </span>
         ) : (
           <span className="inline-flex items-center gap-2 font-semibold text-20 text-red-900">
-            <ShieldX className="size-6" aria-hidden /> Tripped
+            <ShieldAlertIcon className="size-6" aria-hidden /> Tripped
           </span>
         )}
       </Tile>
@@ -618,7 +618,7 @@ function ShipButton({
               : "Available once the experiment exists in Flagsmith"
         }
       >
-        <Sparkles aria-hidden />
+        <SparkleIcon aria-hidden />
         Make it the default
       </Button>
       <Dialog open={open} onOpenChange={setOpen} className="max-w-[520px]">
@@ -631,7 +631,7 @@ function ShipButton({
         <DialogBody>
           <ul className="flex flex-col gap-2.5 text-14 text-gray-900">
             <li className="flex gap-2.5">
-              <Check className="mt-0.5 size-4 shrink-0 text-gray-1000" aria-hidden />
+              <CheckIcon className="mt-0.5 size-4 shrink-0 text-gray-1000" aria-hidden />
               <span>
                 Adds a <span className="text-gray-1000">segment override</span> on{" "}
                 <code className="text-13 text-gray-1000">{flag}</code>: on for the{" "}
@@ -639,14 +639,14 @@ function ShipButton({
               </span>
             </li>
             <li className="flex gap-2.5">
-              <Check className="mt-0.5 size-4 shrink-0 text-gray-1000" aria-hidden />
+              <CheckIcon className="mt-0.5 size-4 shrink-0 text-gray-1000" aria-hidden />
               <span>
                 Trusted agents may {capabilities[cap].label.toLowerCase()} without asking. Every
                 other agent still asks a human, and the kill switch still stops everyone.
               </span>
             </li>
             <li className="flex gap-2.5">
-              <Check className="mt-0.5 size-4 shrink-0 text-gray-1000" aria-hidden />
+              <CheckIcon className="mt-0.5 size-4 shrink-0 text-gray-1000" aria-hidden />
               <span>
                 The experiment
                 {experiment?.flag ? (
@@ -659,7 +659,7 @@ function ShipButton({
               </span>
             </li>
             <li className="flex gap-2.5">
-              <Check className="mt-0.5 size-4 shrink-0 text-gray-1000" aria-hidden />
+              <CheckIcon className="mt-0.5 size-4 shrink-0 text-gray-1000" aria-hidden />
               <span>
                 It shows up in Flagsmith's audit log. Remove the override there to undo it.
               </span>
@@ -695,7 +695,7 @@ function NotCreated() {
   return (
     <Card className="flex flex-col items-center px-6 py-12 text-center">
       <div className="flex size-11 items-center justify-center rounded-lg bg-gray-100 text-gray-1000 shadow-[inset_0_0_0_1px_var(--ds-gray-alpha-400)]">
-        <FlaskConical className="size-5" aria-hidden />
+        <FlaskIcon className="size-5" aria-hidden />
       </div>
       <p className="mt-4 font-medium text-16 text-gray-1000">Experiment not created yet</p>
       <p className="mt-1.5 max-w-md text-balance text-14 text-gray-900">
@@ -738,12 +738,12 @@ export function AutonomyPage() {
     <Page>
       <div className="mb-6">
         <span className="inline-flex items-center gap-1.5 font-medium text-12 text-blue-900">
-          <FlaskConical className="size-3.5" aria-hidden />
+          <FlaskIcon className="size-3.5" aria-hidden />
           Flagsmith Experimentation
         </span>
         <div className="mt-2 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
           <div className="flex min-w-0 items-center gap-3">
-            <h1 className="font-semibold text-24 text-gray-1000 md:text-32">Earned autonomy</h1>
+            <h1 className="font-semibold text-20 text-fg">Earned autonomy</h1>
             <ExperimentStatus status={experiment?.status ?? "not_created"} />
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -751,7 +751,7 @@ export function AutonomyPage() {
               <Button asChild variant="secondary">
                 <a href={link} target="_blank" rel="noreferrer">
                   Open experiment in Flagsmith
-                  <ArrowUpRight aria-hidden />
+                  <ArrowUpRightIcon aria-hidden />
                 </a>
               </Button>
             ) : null}

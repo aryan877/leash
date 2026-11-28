@@ -48,7 +48,7 @@ export async function POST(req: Request) {
       approval.action.url ??
       approval.action.toolName,
     evidence: approval.findings.map((f) => f.evidence),
-    reviewUrl: `${appUrl()}/${org.slug}/approvals?approval=${encodeURIComponent(approval.id)}`,
+    reviewUrl: `${appUrl()}/${org.slug}?approval=${encodeURIComponent(approval.id)}`,
     timeoutMinutes: Math.round(Number(process.env.LEASH_APPROVAL_TIMEOUT_SECONDS ?? 120) / 60) || 2,
   });
   return Response.json({ sent: to.length });

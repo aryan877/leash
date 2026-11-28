@@ -8,6 +8,7 @@ import {
   type Grant,
   KILL_SWITCH_FLAG,
   type KillSwitch,
+  type SessionSummary,
 } from "@leash/core";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -158,6 +159,14 @@ interface Leash extends Data {
   /** Replace one capability row after a policy change, without refetching the catalogue. */
   patchCapability: (row: CapabilityRow) => void;
   refreshCatalogue: () => void;
+  /** Live agent sessions (sidebar). null until the first load. */
+  sessions: SessionSummary[] | null;
+  sessionsError: string | null;
+  refreshSessions: () => void;
+  /** Per-agent kill switch. */
+  stopAgent: (agentId: string, on: boolean, reason?: string) => Promise<boolean>;
+  /** The session that last reported activity (activity events aren't kept in `events`). */
+  lastActivity: { sessionKey: string; id: string } | null;
 }
 
 const LeashContext = createContext<Leash | null>(null);
@@ -241,6 +250,29 @@ export function LeashProvider({ org, children }: { org: string; children: ReactN
     setReady(true);
   }, [api]);
 
+  const [lastActivity, setLastActivity] = useState<Leash["lastActivity"]>(null);
+  const [sessions, setSessions] = useState<SessionSummary[] | null>(null);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const sessionsTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const loadSessions = useCallback(async () => {
+    try {
+      setSessions(await api.sessions());
+      setSessionsError(null);
+    } catch (err) {
+      setSessionsError(message(err));
+      setSessions((current) => current ?? []);
+    }
+  }, [api]);
+  const refreshSessions = useCallback(() => {
+    clearTimeout(sessionsTimer.current);
+    sessionsTimer.current = setTimeout(() => void loadSessions(), 250);
+  }, [loadSessions]);
+  useEffect(() => {
+    void loadSessions();
+    const t = setInterval(() => void loadSessions(), 5000);
+    return () => clearInterval(t);
+  }, [loadSessions]);
+
   const refreshAgents = useCallback(() => {
     clearTimeout(agentsTimer.current);
     agentsTimer.current = setTimeout(() => {
@@ -309,7 +341,14 @@ export function LeashProvider({ org, children }: { org: string; children: ReactN
       }
       const event = parseEvent(raw);
       if (!event) return;
+      // Ordinary activity is frequent: it updates the sidebar and the open timeline, not the log.
+      if (event.type === "activity") {
+        setLastActivity({ sessionKey: event.sessionKey, id: event.id });
+        refreshSessions();
+        return;
+      }
       dispatch({ type: "event", event });
+      refreshSessions();
       if (event.type !== "approval") refreshAgents();
       if (event.type === "flagsmith") {
         refreshCatalogue();
@@ -359,7 +398,15 @@ export function LeashProvider({ org, children }: { org: string; children: ReactN
         } else setStream("connecting");
       };
       es.onmessage = onMessage;
-      for (const name of ["decision", "approval", "grant", "kill", "flagsmith", "health"]) {
+      for (const name of [
+        "decision",
+        "approval",
+        "grant",
+        "kill",
+        "flagsmith",
+        "health",
+        "activity",
+      ]) {
         es.addEventListener(name, onMessage as EventListener);
       }
     };
@@ -369,7 +416,7 @@ export function LeashProvider({ org, children }: { org: string; children: ReactN
       clearTimeout(retry);
       es?.close();
     };
-  }, [api, notify, refreshAgents, refreshCatalogue, reload]);
+  }, [api, notify, refreshAgents, refreshCatalogue, refreshSessions, reload]);
 
   const answer = useCallback<Leash["answer"]>(
     async (approval, a) => {
@@ -469,6 +516,30 @@ export function LeashProvider({ org, children }: { org: string; children: ReactN
     document.title = pending.length > 0 ? `(${pending.length}) ${base}` : base;
   }, [pending.length, pathname]);
 
+  const stopAgent = useCallback<Leash["stopAgent"]>(
+    async (agentId, on, reason) => {
+      try {
+        await api.stopAgent(agentId, on, reason);
+        notify(
+          on
+            ? {
+                tone: "warning",
+                title: `${agentName(agentId).name} stopped`,
+                description: `Every risky action from ${agentId} is refused until someone resumes it.`,
+              }
+            : { tone: "success", title: `${agentName(agentId).name} resumed` },
+        );
+        refreshSessions();
+        refreshAgents();
+        return true;
+      } catch (err) {
+        notify({ tone: "error", title: "Couldn't change the agent", description: message(err) });
+        return false;
+      }
+    },
+    [api, notify, refreshAgents, refreshSessions],
+  );
+
   const value: Leash = {
     ...data,
     ready,
@@ -487,6 +558,11 @@ export function LeashProvider({ org, children }: { org: string; children: ReactN
     grantAccess,
     patchCapability,
     refreshCatalogue,
+    sessions,
+    sessionsError,
+    refreshSessions,
+    stopAgent,
+    lastActivity,
   };
 
   return <LeashContext.Provider value={value}>{children}</LeashContext.Provider>;

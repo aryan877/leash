@@ -2,6 +2,7 @@
 
 import { authClient } from "@leash/auth/client";
 import { type Role, roleLabels, roleNames } from "@leash/auth/permissions";
+import { CheckIcon, MailIcon, MinusIcon } from "@leash/icons";
 import {
   Avatar,
   Button,
@@ -20,7 +21,6 @@ import {
   TableHeader,
   TableRow,
 } from "@leash/ui";
-import { Check, Mail, Minus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -108,7 +108,7 @@ export function InviteForm({ onInvited }: { onInvited: () => void }) {
         </Select>
       </Field>
       <Button type="submit" variant="primary" size="md" loading={busy}>
-        <Mail aria-hidden />
+        <MailIcon aria-hidden />
         Send invite
       </Button>
     </form>
@@ -162,7 +162,7 @@ export function InvitationList({
               className="flex flex-wrap items-center gap-x-4 gap-y-2 border-gray-alpha-200 border-b px-4 py-3 last:border-0"
             >
               <span className="inline-flex size-6 items-center justify-center rounded-full bg-gray-alpha-200 text-gray-900">
-                <Mail className="size-3.5" aria-hidden />
+                <MailIcon className="size-3.5" aria-hidden />
               </span>
               <div className="min-w-0 flex-1">
                 <div className="truncate text-14 text-gray-1000">{i.email}</div>
@@ -349,9 +349,9 @@ export function RoleMatrix() {
               {roleNames.map((r) => (
                 <TableCell key={r} className="text-center">
                   {row.roles.includes(r) ? (
-                    <Check className="mx-auto size-4 text-gray-1000" aria-label="yes" />
+                    <CheckIcon className="mx-auto size-4 text-gray-1000" aria-label="yes" />
                   ) : (
-                    <Minus className="mx-auto size-4 text-gray-600" aria-label="no" />
+                    <MinusIcon className="mx-auto size-4 text-gray-600" aria-label="no" />
                   )}
                 </TableCell>
               ))}

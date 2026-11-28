@@ -1,8 +1,6 @@
-import type { Metadata } from "next";
-import { LivePage } from "@/components/live-page";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = { title: "Live · Leash" };
-
-export default function Page() {
-  return <LivePage />;
+/** v2 URL, kept working. */
+export default async function Page({ params }: { params: Promise<{ org: string }> }) {
+  redirect(`/${(await params).org}`);
 }

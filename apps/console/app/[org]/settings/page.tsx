@@ -1,8 +1,5 @@
-import type { Metadata } from "next";
-import { SettingsPage } from "@/components/settings-page";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = { title: "Settings · Leash" };
-
-export default function Page() {
-  return <SettingsPage />;
+export default async function Settings({ params }: { params: Promise<{ org: string }> }) {
+  redirect(`/${(await params).org}/settings/general`);
 }

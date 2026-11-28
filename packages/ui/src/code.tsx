@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, Copy } from "lucide-react";
+import { CheckIcon, CopyIcon } from "@leash/icons";
 import { useState } from "react";
 import { cn } from "./cn";
 
@@ -121,11 +121,7 @@ export function CopyButton({ value, className }: { value: string; className?: st
         className,
       )}
     >
-      {copied ? (
-        <Check className="size-3.5 text-green-900" />
-      ) : (
-        <Copy className="size-3.5" aria-hidden />
-      )}
+      {copied ? <CheckIcon size={14} className="text-green-900" /> : <CopyIcon size={14} />}
     </button>
   );
 }

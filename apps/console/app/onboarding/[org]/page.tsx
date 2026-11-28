@@ -24,7 +24,7 @@ export default async function Setup({
         current={step as StepId}
         aside={
           <Link
-            href={`/${ctx.organization.slug}/live`}
+            href={`/${ctx.organization.slug}`}
             className="text-13 text-gray-900 hover:text-gray-1000"
           >
             Skip setup for now

@@ -97,5 +97,5 @@ export type OrgContext = Awaited<ReturnType<typeof orgContext>>;
 export async function homeFor(session: Session) {
   const orgs = await organizationsOf(session.user.id);
   const active = orgs.find((o) => o.id === session.session.activeOrganizationId) ?? orgs[0] ?? null;
-  return active ? `/${active.slug}/live` : "/onboarding";
+  return active ? `/${active.slug}` : "/onboarding";
 }

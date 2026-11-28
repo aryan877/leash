@@ -191,29 +191,36 @@ function DangerZone() {
   );
 }
 
-export function SettingsPage() {
+/** Settings → General: name, URL and the danger zone. */
+export function GeneralSettings() {
+  const { organization } = usePlatform();
+  return (
+    <Page className="max-w-[880px]">
+      <PageHeader title="General" description={`${organization.name} on Leash.`} />
+      <div className="flex flex-col gap-6">
+        <General />
+        <DangerZone />
+      </div>
+    </Page>
+  );
+}
+
+/** Settings → Flagsmith: the connection (streamed provisioning) and the gateway. */
+export function FlagsmithSettings() {
   const { organization, can } = usePlatform();
   return (
     <Page className="max-w-[880px]">
-      <PageHeader title="Settings" description={`${organization.name} on Leash.`} />
+      <PageHeader
+        title="Flagsmith"
+        description="Where this organisation's switches live. Re-provision after changing things in Flagsmith."
+      />
       <div className="flex flex-col gap-6">
-        <General />
         <Card>
-          <CardHeader>
-            <div>
-              <CardTitle>Flagsmith</CardTitle>
-              <CardDescription>
-                Where this organisation's switches live. Re-check after changing things in
-                Flagsmith.
-              </CardDescription>
-            </div>
-          </CardHeader>
           <CardContent>
             <FlagsmithConnect org={organization.slug} canEdit={can("flagsmith")} />
           </CardContent>
         </Card>
         <Gateway />
-        <DangerZone />
       </div>
     </Page>
   );

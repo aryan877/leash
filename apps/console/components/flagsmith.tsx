@@ -1,6 +1,7 @@
 import { type Decision, KILL_SWITCH_FLAG, type LeashEvent } from "@leash/core";
+import { FlagIcon, FlaskIcon, HeartPulseIcon, type IconProps, PowerIcon } from "@leash/icons";
 import { cn } from "@leash/ui";
-import { Flag, FlaskConical, HeartPulse, type LucideIcon, Power } from "lucide-react";
+import type { ComponentType } from "react";
 import { flagsmithChangeText, flagsmithReasonText, healthText } from "@/lib/format";
 
 type ReasonSource = Pick<
@@ -26,7 +27,7 @@ export function FlagsmithReasonChip({
         className,
       )}
     >
-      <Flag className="size-3 shrink-0" aria-hidden />
+      <FlagIcon className="size-3 shrink-0" aria-hidden />
       <span className="truncate">
         <span className="text-gray-800">Flagsmith:</span> {text}
       </span>
@@ -52,7 +53,7 @@ export function ExperimentChip({
         className,
       )}
     >
-      <FlaskConical className="size-3" aria-hidden />
+      <FlaskIcon className="size-3" aria-hidden />
       {experiment.variant} arm
     </span>
   );
@@ -66,7 +67,7 @@ export const isSystemEvent = (e: LeashEvent): e is SystemEvent =>
 export type SystemTone = "red" | "green" | "blue" | "gray";
 
 export interface SystemView {
-  icon: LucideIcon;
+  icon: ComponentType<IconProps>;
   tone: SystemTone;
   text: string;
   /** Short tag shown where a decision would show its outcome. */
@@ -78,7 +79,7 @@ export function systemView(e: SystemEvent): SystemView {
   if (e.type === "health") {
     const bad = e.health.status === "unhealthy";
     return {
-      icon: HeartPulse,
+      icon: HeartPulseIcon,
       tone: bad ? "red" : "green",
       text: healthText(e.health),
       tag: bad ? "Unhealthy" : "Healthy",
@@ -86,7 +87,7 @@ export function systemView(e: SystemEvent): SystemView {
   }
   const kill = e.change.feature === KILL_SWITCH_FLAG && !e.change.identity;
   return {
-    icon: kill ? Power : Flag,
+    icon: kill ? PowerIcon : FlagIcon,
     tone: kill ? (e.change.enabled ? "red" : "green") : "blue",
     text: flagsmithChangeText(e.change),
     tag: "Flagsmith",

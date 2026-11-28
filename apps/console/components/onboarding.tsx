@@ -1,15 +1,14 @@
 "use client";
 
 import { authClient } from "@leash/auth/client";
+import { ArrowRightIcon, CheckIcon, LeashMark } from "@leash/icons";
 import { Button, Card, CardContent, cn, Field, Input } from "@leash/ui";
-import { ArrowRight, Check } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { usePlatform } from "@/lib/platform";
 import { FlagsmithConnect } from "./flagsmith-connect";
-import { LeashMark } from "./logo";
 import { InvitationList, InviteForm, useInvitations } from "./members";
 import { type CreatedToken, InstallSnippets, RevealedToken, TokenCreator } from "./tokens";
 
@@ -36,7 +35,7 @@ export function OnboardingFrame({
     <main className="mx-auto w-full max-w-[1040px] px-4 pt-10 pb-24 md:px-6">
       <div className="mb-10 flex items-center justify-between gap-4">
         <span className="flex items-center gap-2.5 text-gray-1000">
-          <LeashMark className="size-6" />
+          <LeashMark size={24} />
           <span className="font-semibold text-16 tracking-[-0.02em]">Set up Leash</span>
         </span>
         {aside}
@@ -64,7 +63,7 @@ export function OnboardingFrame({
                         : "text-gray-800 shadow-[inset_0_0_0_1px_var(--ds-gray-alpha-500)]",
                   )}
                 >
-                  {done ? <Check className="size-3" strokeWidth={3} aria-hidden /> : i + 1}
+                  {done ? <CheckIcon className="size-3" strokeWidth={3} aria-hidden /> : i + 1}
                 </span>
                 <span className="min-w-0">
                   <span
@@ -208,7 +207,7 @@ export function CreateOrganization() {
               disabled={invalid || !name.trim()}
             >
               Create organisation
-              <ArrowRight aria-hidden />
+              <ArrowRightIcon aria-hidden />
             </Button>
           </div>
         </form>
@@ -242,7 +241,7 @@ function Nav({
         <Button asChild variant="primary">
           <Link href={next}>
             {nextLabel}
-            <ArrowRight aria-hidden />
+            <ArrowRightIcon aria-hidden />
           </Link>
         </Button>
       </div>
@@ -309,7 +308,7 @@ export function SetupSteps({ step }: { step: Exclude<StepId, "organisation"> }) 
       </div>
       <Nav
         back={`${base}?step=install`}
-        next={`/${organization.slug}/live`}
+        next={`/${organization.slug}`}
         nextLabel="Open the console"
       />
     </>

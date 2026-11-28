@@ -37,7 +37,10 @@ export function PlatformProvider({ value, children }: { value: Platform; childre
       ...value,
       can: (action) => can(value.role, action),
       whyNot: (action) => whyNot(value.role, action),
-      href: (path) => `/${value.organization.slug}${path.startsWith("/") ? path : `/${path}`}`,
+      href: (path) =>
+        !path || path === "/"
+          ? `/${value.organization.slug}`
+          : `/${value.organization.slug}${path.startsWith("/") ? path : `/${path}`}`,
       person,
     }),
     [value, person],

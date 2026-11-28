@@ -1,5 +1,5 @@
+import { LeashMark } from "@leash/icons";
 import type { ReactNode } from "react";
-import { LeashMark } from "./logo";
 
 /** Centered, marketing-free shell for sign-in, sign-up, invitations and onboarding. */
 export function AuthShell({
@@ -20,7 +20,7 @@ export function AuthShell({
       <div className={wide ? "w-full max-w-[880px]" : "w-full max-w-[380px]"}>
         <div className="mb-8 flex flex-col items-center text-center">
           <span className="mb-6 inline-flex size-11 items-center justify-center rounded-xl bg-background-100 text-gray-1000 shadow-[0_0_0_1px_var(--ds-gray-alpha-400)]">
-            <LeashMark className="size-6" />
+            <LeashMark size={24} />
           </span>
           <h1 className="text-balance font-semibold text-24 text-gray-1000">{title}</h1>
           {description ? (

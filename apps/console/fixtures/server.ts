@@ -13,6 +13,8 @@
  */
 import {
   type ActionInput,
+  ActivityRequestSchema,
+  type AgentDetail,
   type AgentRef,
   type AgentSummary,
   type Approval,
@@ -29,6 +31,8 @@ import {
   KillSwitchSchema,
   type LeashEvent,
   LeashEventSchema,
+  type SessionSummary,
+  type TimelineItem,
 } from "@leash/core";
 
 const PORT = Number(process.env.PORT ?? 8788);
@@ -52,6 +56,8 @@ const agents = {
     owner: "aryan",
     repo: "acme/rentals-api",
     sessionId: "ses_7f3k2q9d",
+    host: "aryans-macbook",
+    branch: "fix/migration-drift",
   },
   codex: {
     id: "codex@ci",
@@ -59,6 +65,8 @@ const agents = {
     owner: "ci",
     repo: "acme/rentals-api",
     sessionId: "gha_run_92146",
+    host: "ci-runner-7",
+    branch: "main",
   },
   opencode: {
     id: "opencode@laptop",
@@ -66,6 +74,8 @@ const agents = {
     owner: "aryan",
     repo: "acme/docs-site",
     sessionId: "oc_51ab07",
+    host: "aryans-laptop",
+    branch: "docs/runbooks",
   },
   cursor: {
     id: "cursor@priya-mbp",
@@ -73,8 +83,18 @@ const agents = {
     owner: "priya",
     repo: "acme/rentals-web",
     sessionId: "cur_e41c",
+    host: "priya-mbp",
+    branch: "fix/deposit-rounding",
   },
-  script: { id: "nightly-cleanup@ops-box", tool: "other", owner: "ops", repo: "acme/infra" },
+  script: {
+    id: "nightly-cleanup@ops-box",
+    tool: "other",
+    owner: "ops",
+    repo: "acme/infra",
+    sessionId: "cron_0300",
+    host: "ops-box",
+    branch: "main",
+  },
 } satisfies Record<string, AgentRef>;
 
 type AgentKey = keyof typeof agents;
@@ -368,7 +388,188 @@ function emit(event: LeashEvent) {
   LeashEventSchema.parse(event);
   events.push(event);
   if (events.length > 2000) events.shift();
+  toTimeline(event);
   for (const l of listeners) l(event);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sessions and timelines (v3): what the sidebar, the session view and the inspector read.
+
+const sessionKey = (a: AgentRef) => `${a.id}#${a.sessionId ?? "default"}`;
+const timelines = new Map<string, TimelineItem[]>();
+const sessionAgents = new Map<string, AgentRef>();
+const stoppedAgents = new Set<string>();
+
+function pushItem(agent: AgentRef, item: TimelineItem) {
+  const key = sessionKey(agent);
+  let list = timelines.get(key);
+  if (!list) {
+    list = [{ type: "session", id: nextId("tl"), at: item.at, phase: "start" }];
+    timelines.set(key, list);
+  }
+  sessionAgents.set(key, agent);
+  const i = list.findIndex((x) => x.id === item.id);
+  if (i >= 0) list[i] = item;
+  else list.push(item);
+  // The session starts with its earliest item, whatever order the items arrived in.
+  const start = list.find((x) => x.type === "session" && x.phase === "start");
+  const earliest = list.map((x) => x.at).sort()[0] ?? item.at;
+  if (start && earliest < start.at) start.at = earliest;
+  list.sort((a, b) => a.at.localeCompare(b.at) || (a.type === "session" ? -1 : 0));
+  if (list.length > 500) list.splice(1, list.length - 500);
+}
+
+const sessionsOf = (agentId: string) =>
+  [...sessionAgents.entries()].filter(([, a]) => a.id === agentId).map(([key]) => key);
+
+function toTimeline(event: LeashEvent) {
+  if (event.type === "decision") {
+    const d = event.decision;
+    pushItem(d.agent, { type: "decision", id: `tl_${d.id}`, at: d.at, decision: d });
+  } else if (event.type === "approval") {
+    const a = event.approval;
+    pushItem(a.agent, { type: "approval", id: `tl_${a.id}`, at: a.createdAt, approval: a });
+  } else if (event.type === "grant") {
+    for (const key of sessionsOf(event.grant.agentId).slice(-1)) {
+      const agent = sessionAgents.get(key);
+      if (agent) pushItem(agent, { type: "grant", id: event.id, at: event.at, grant: event.grant });
+    }
+  } else if (event.type === "kill") {
+    for (const agent of sessionAgents.values()) {
+      pushItem(agent, {
+        type: "stop",
+        id: `${event.id}_${agent.id}`,
+        at: event.at,
+        on: event.kill.on,
+        scope: "all",
+        reason: event.kill.reason,
+      });
+    }
+  }
+}
+
+/** An ordinary action the hook allowed locally (POST /v1/activity): timeline only, no event. */
+function recordActivity(agent: AgentRef, action: ActionInput, at: string, latencyMs: number) {
+  lastSeen.set(agent.id, at);
+  const c = counters.get(agent.id) ?? { allowed: 0, denied: 0, asked: 0 };
+  c.allowed++;
+  counters.set(agent.id, c);
+  pushItem(agent, { type: "action", id: nextId("act"), at, action, latencyMs });
+  emit({
+    type: "activity",
+    id: nextId("evt"),
+    at,
+    sessionKey: sessionKey(agent),
+    agent,
+    items: [{ kind: "action", at, action, latencyMs }],
+  });
+}
+
+function describeText(action: ActionInput) {
+  return action.command ?? action.path ?? action.url ?? action.toolName;
+}
+
+function sessionSummaries(now = Date.now()): SessionSummary[] {
+  return [...timelines.entries()]
+    .map(([key, items]) => {
+      const agent = sessionAgents.get(key) as AgentRef;
+      const pending = [...approvals.values()]
+        .filter((a) => a.status === "pending" && sessionKey(a.agent) === key)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      const last = items.at(-1);
+      const lastActionItem = [...items]
+        .reverse()
+        .find((i) => i.type === "action" || i.type === "decision");
+      const decisions = items.filter((i) => i.type === "decision");
+      const lastAt = last?.at ?? new Date(now).toISOString();
+      const status: SessionSummary["status"] = stoppedAgents.has(agent.id)
+        ? "stopped"
+        : pending.length
+          ? "waiting"
+          : now - Date.parse(lastAt) < 10 * MIN
+            ? "running"
+            : "quiet";
+      return {
+        key,
+        agent,
+        status,
+        startedAt: items[0]?.at ?? lastAt,
+        lastActivityAt: lastAt,
+        lastAction:
+          lastActionItem?.type === "action"
+            ? describeText(lastActionItem.action)
+            : lastActionItem?.type === "decision"
+              ? describeText(lastActionItem.decision.action)
+              : undefined,
+        counts: {
+          actions: items.filter((i) => i.type === "action" || i.type === "decision").length,
+          risky: decisions.filter((i) => i.type === "decision" && i.decision.findings.length)
+            .length,
+          blocked: decisions.filter((i) => i.type === "decision" && i.decision.outcome === "deny")
+            .length,
+          waiting: pending.length,
+        },
+        pending: pending.map((a) => ({
+          approvalId: a.id,
+          capability: a.findings[0]?.capability ?? "prod_db_write",
+          expiresAt: new Date(Date.parse(a.createdAt) + APPROVAL_TIMEOUT_MS).toISOString(),
+        })),
+      };
+    })
+    .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt));
+}
+
+const reasonFor = (agentId: string, cap: CapabilityId) => {
+  const s = capState(agentId, cap);
+  if (stoppedAgents.has(agentId)) return "IDENTITY_OVERRIDE; leash_kill_switch on";
+  if (s.source === "grant") return "IDENTITY_OVERRIDE";
+  if (s.source === "segment") return `TARGETING_MATCH; segment=${TRUSTED_SEGMENT}`;
+  if (s.source === "experiment") return "SPLIT; weight=50";
+  return "DEFAULT";
+};
+
+function agentDetail(agentId: string): AgentDetail | undefined {
+  const agent = [...sessionAgents.values()].find((a) => a.id === agentId);
+  if (!agent) return undefined;
+  const stopped = stoppedAgents.has(agentId);
+  return {
+    agent,
+    traits: {
+      tool: agent.tool,
+      owner: agent.owner ?? "",
+      repo: agent.repo ?? "",
+      host: agent.host ?? "",
+      trust: trust[agentId] ?? 0,
+    },
+    tokenName: agent.tool === "codex" ? "CI runners" : `${agent.owner ?? "dev"}'s laptop`,
+    stopped,
+    powers: capabilityIds.map((capability) => {
+      const s = capState(agentId, capability);
+      return {
+        capability,
+        state: stopped ? ("stopped" as const) : s.state,
+        reason: reasonFor(agentId, capability),
+        ...(s.state === "granted" && s.grant ? { grant: s.grant } : {}),
+      };
+    }),
+    flagsmithIdentityUrl: `${FLAGSMITH_URL.replace(/\/features.*$/, "")}/users/${encodeURIComponent(agentId)}`,
+  };
+}
+
+function stopAgent(agentId: string, on: boolean, reason: string | undefined) {
+  if (on) stoppedAgents.add(agentId);
+  else stoppedAgents.delete(agentId);
+  const at = new Date().toISOString();
+  for (const key of sessionsOf(agentId)) {
+    const agent = sessionAgents.get(key);
+    if (agent) pushItem(agent, { type: "stop", id: nextId("tl"), at, on, scope: "agent", reason });
+  }
+  flagsmithChange({
+    feature: "leash_kill_switch",
+    enabled: on,
+    identity: agentId,
+    changedBy: "console",
+  });
 }
 
 function activeGrant(agentId: string, cap: CapabilityId, at = Date.now()) {
@@ -461,6 +662,18 @@ function decide(agent: AgentRef, action: ActionInput, findings: Finding[], at = 
     findings,
     killSwitch: kill.on,
   };
+  if (findings.length === 0 && !kill.on) {
+    recordActivity(agent, action, base.at, 6 + Math.round(Math.random() * 40));
+    return { ...base, outcome: "allow" as const, reason: "Allowed locally: nothing risky." };
+  }
+  if (stoppedAgents.has(agent.id)) {
+    return recordDecision({
+      ...base,
+      outcome: "deny",
+      reason: `${agent.id} is stopped: every risky action is refused until someone resumes it.`,
+      flagsmithReason: "IDENTITY_OVERRIDE",
+    });
+  }
   if (findings.length === 0) {
     return recordDecision({
       ...base,
@@ -710,6 +923,12 @@ function seed() {
     decide(agents[s.agent], s.action, s.findings, at(minAgo));
   const pick = (i: number) => ordinary[i % ordinary.length] as Scenario;
 
+  pushItem(agents.claude, {
+    type: "prompt",
+    id: nextId("tl"),
+    at: new Date(at(70)).toISOString(),
+    prompt: "Fix the staging migration drift, then check prod is in sync.",
+  });
   run(pick(17), 118);
   const wipe = run(backupWipe, 112);
   if (wipe.approvalId) expireApproval(wipe.approvalId, at(112) + APPROVAL_TIMEOUT_MS);
@@ -996,6 +1215,49 @@ async function route(req: Request): Promise<Response> {
   }
 
   if (method === "GET" && path === "/v1/org/flagsmith") return json(flagsmithStatus());
+
+  if (method === "GET" && path === "/v1/sessions") return json(sessionSummaries());
+
+  const timelineMatch = path.match(/^\/v1\/sessions\/([^/]+)\/timeline$/);
+  if (method === "GET" && timelineMatch?.[1]) {
+    const items = timelines.get(decodeURIComponent(timelineMatch[1]));
+    const after = url.searchParams.get("after");
+    if (!items) return json({ error: "No such session." }, 404);
+    return json(after ? items.filter((i) => i.at > after) : items);
+  }
+
+  const agentMatch = path.match(/^\/v1\/agents\/([^/]+)$/);
+  if (method === "GET" && agentMatch?.[1]) {
+    const detail = agentDetail(decodeURIComponent(agentMatch[1]));
+    return detail ? json(detail) : json({ error: "No such agent." }, 404);
+  }
+
+  const stopMatch = path.match(/^\/v1\/agents\/([^/]+)\/stop$/);
+  if (method === "POST" && stopMatch?.[1]) {
+    if (!authorized(req)) return json({ error: "unauthorized" }, 401);
+    const agentId = decodeURIComponent(stopMatch[1]);
+    const { on = true, reason } = (await body(req)) as { on?: boolean; reason?: string };
+    stopAgent(agentId, on, reason);
+    return json(agentDetail(agentId) ?? { error: "No such agent." });
+  }
+
+  if (method === "POST" && path === "/v1/activity") {
+    const parsed = ActivityRequestSchema.safeParse(await body(req));
+    if (!parsed.success) return json({ error: parsed.error.message }, 400);
+    for (const item of parsed.data.items) {
+      if (item.kind === "action" && item.action) {
+        recordActivity(parsed.data.agent, item.action, item.at, item.latencyMs ?? 0);
+      } else if (item.kind === "prompt" && item.prompt) {
+        pushItem(parsed.data.agent, {
+          type: "prompt",
+          id: nextId("tl"),
+          at: item.at,
+          prompt: item.prompt,
+        });
+      }
+    }
+    return json({ ok: true });
+  }
 
   if (method === "POST" && path === "/v1/org/flagsmith/connect") {
     if (!authorized(req)) return json({ error: "unauthorized" }, 401);

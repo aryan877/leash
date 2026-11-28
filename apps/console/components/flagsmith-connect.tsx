@@ -1,7 +1,13 @@
 "use client";
 
+import {
+  ArrowUpRightIcon,
+  CheckIcon,
+  CircleDashedIcon,
+  ServerIcon,
+  XCircleIcon,
+} from "@leash/icons";
 import { Button, Card, cn, Field, Input, Skeleton, Spinner } from "@leash/ui";
-import { ArrowUpRight, Check, CircleDashed, CircleX, Server } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import {
   type ConnectRequest,
@@ -17,11 +23,12 @@ function StepIcon({ status }: { status: ProvisionStep["status"] | "running" }) {
   if (status === "done")
     return (
       <span className="inline-flex size-4 items-center justify-center rounded-full bg-green-700 text-black">
-        <Check className="size-3" strokeWidth={3} aria-hidden />
+        <CheckIcon className="size-3" strokeWidth={3} aria-hidden />
       </span>
     );
-  if (status === "missing") return <CircleDashed className="size-4 text-amber-900" aria-hidden />;
-  return <CircleX className="size-4 text-red-900" aria-hidden />;
+  if (status === "missing")
+    return <CircleDashedIcon className="size-4 text-amber-900" aria-hidden />;
+  return <XCircleIcon className="size-4 text-red-900" aria-hidden />;
 }
 
 export function Checklist({ items, running }: { items: ProvisionStep[]; running: boolean }) {
@@ -149,7 +156,7 @@ export function FlagsmithConnect({
               rel="noreferrer"
               className="inline-flex items-center gap-0.5 text-12 text-gray-1000 hover:underline"
             >
-              Open in Flagsmith <ArrowUpRight className="size-3.5" aria-hidden />
+              Open in Flagsmith <ArrowUpRightIcon className="size-3.5" aria-hidden />
             </a>
           ) : null}
         </div>
@@ -160,7 +167,7 @@ export function FlagsmithConnect({
           {bundledOffered ? (
             <Card className="flex flex-wrap items-center gap-3 px-4 py-3.5">
               <span className="inline-flex size-8 items-center justify-center rounded-md bg-gray-alpha-200">
-                <Server className="size-4" aria-hidden />
+                <ServerIcon className="size-4" aria-hidden />
               </span>
               <div className="min-w-0 flex-1">
                 <p className="font-medium text-14 text-gray-1000">Bundled local Flagsmith</p>

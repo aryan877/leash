@@ -2,6 +2,19 @@
 
 import { type Approval, flagFor, KILL_SWITCH_FLAG, type LeashEvent } from "@leash/core";
 import {
+  ArrowUpRightIcon,
+  CheckIcon,
+  HandIcon,
+  HistoryIcon,
+  type IconProps,
+  KeyIcon,
+  PlayIcon,
+  PowerIcon,
+  ResetIcon,
+  TimerIcon,
+  XIcon,
+} from "@leash/icons";
+import {
   Avatar,
   Button,
   Card,
@@ -13,19 +26,7 @@ import {
   SegmentedControl,
   Skeleton,
 } from "@leash/ui";
-import {
-  ArrowUpRight,
-  Check,
-  Hand,
-  KeyRound,
-  type LucideIcon,
-  Play,
-  Power,
-  ScrollText,
-  TimerOff,
-  Undo2,
-  X,
-} from "lucide-react";
+import type { ComponentType } from "react";
 import { type ReactNode, useMemo, useState } from "react";
 import { type Actor, useActors } from "@/lib/actors";
 import {
@@ -40,7 +41,7 @@ import { CapabilityChips } from "./capability";
 import { systemView } from "./flagsmith";
 import { Page, PageHeader } from "./page";
 
-type AuditEvent = Exclude<LeashEvent, { type: "decision" }>;
+type AuditEvent = Exclude<LeashEvent, { type: "decision" | "activity" }>;
 type Filter = "all" | "approval" | "grant" | "kill" | "flagsmith";
 
 /** Kill-switch flips made in Flagsmith count as kill-switch history too. */
@@ -63,7 +64,7 @@ const toneClass: Record<Tone, string> = {
 };
 
 interface Entry {
-  icon: LucideIcon;
+  icon: ComponentType<IconProps>;
   tone: Tone;
   title: ReactNode;
   detail?: ReactNode;
@@ -103,7 +104,7 @@ function approvalEntry(a: Approval, actor: Actor | null): Entry {
   switch (a.status) {
     case "pending":
       return {
-        icon: Hand,
+        icon: HandIcon,
         tone: "amber",
         title: (
           <>
@@ -119,7 +120,7 @@ function approvalEntry(a: Approval, actor: Actor | null): Entry {
       };
     case "approved":
       return {
-        icon: Check,
+        icon: CheckIcon,
         tone: "green",
         title: (
           <>
@@ -132,7 +133,7 @@ function approvalEntry(a: Approval, actor: Actor | null): Entry {
       };
     case "denied":
       return {
-        icon: X,
+        icon: XIcon,
         tone: "red",
         title: (
           <>
@@ -143,7 +144,7 @@ function approvalEntry(a: Approval, actor: Actor | null): Entry {
       };
     case "expired":
       return {
-        icon: TimerOff,
+        icon: TimerIcon,
         tone: "gray",
         title: (
           <>
@@ -165,7 +166,7 @@ function describe(e: AuditEvent, actor: Actor | null): Entry {
       const who = <Mono>{g.agentId}</Mono>;
       if (g.revokedAt) {
         return {
-          icon: Undo2,
+          icon: ResetIcon,
           tone: "gray",
           title: (
             <>
@@ -184,7 +185,7 @@ function describe(e: AuditEvent, actor: Actor | null): Entry {
       }
       if (Date.parse(e.at) >= Date.parse(g.expiresAt)) {
         return {
-          icon: TimerOff,
+          icon: TimerIcon,
           tone: "gray",
           title: (
             <>
@@ -195,7 +196,7 @@ function describe(e: AuditEvent, actor: Actor | null): Entry {
         };
       }
       return {
-        icon: KeyRound,
+        icon: KeyIcon,
         tone: "blue",
         title: (
           <>
@@ -208,7 +209,7 @@ function describe(e: AuditEvent, actor: Actor | null): Entry {
     case "kill":
       return e.kill.on
         ? {
-            icon: Power,
+            icon: PowerIcon,
             tone: "red",
             title: (
               <>
@@ -225,7 +226,7 @@ function describe(e: AuditEvent, actor: Actor | null): Entry {
             detail: e.kill.reason ? `“${e.kill.reason}”` : undefined,
           }
         : {
-            icon: Play,
+            icon: PlayIcon,
             tone: "green",
             title: actor ? (
               <>
@@ -269,7 +270,7 @@ export function AuditPage() {
   const links = flagsmithLinks(flagsmithUrl);
 
   const audit = useMemo(
-    () => events.filter((e): e is AuditEvent => e.type !== "decision"),
+    () => events.filter((e): e is AuditEvent => e.type !== "decision" && e.type !== "activity"),
     [events],
   );
   const counts = useMemo(() => {
@@ -301,7 +302,7 @@ export function AuditPage() {
             <Button asChild variant="secondary">
               <a href={links.audit} target="_blank" rel="noreferrer">
                 Flagsmith audit log
-                <ArrowUpRight aria-hidden />
+                <ArrowUpRightIcon aria-hidden />
               </a>
             </Button>
           ) : null
@@ -331,7 +332,7 @@ export function AuditPage() {
       ) : groups.length === 0 ? (
         <Card>
           <EmptyState
-            icon={<ScrollText />}
+            icon={<HistoryIcon />}
             title="Nothing to audit yet"
             description="Approvals, grants and kill-switch changes will show up here."
           />

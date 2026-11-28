@@ -1,8 +1,6 @@
-import type { Metadata } from "next";
-import { MembersPage } from "@/components/members-page";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = { title: "Members · Leash" };
-
-export default function Page() {
-  return <MembersPage />;
+/** v2 URL, kept working. */
+export default async function Page({ params }: { params: Promise<{ org: string }> }) {
+  redirect(`/${(await params).org}/settings/members`);
 }

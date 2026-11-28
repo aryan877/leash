@@ -1,6 +1,7 @@
 "use client";
 
 import { KILL_SWITCH_FLAG, type LeashEvent } from "@leash/core";
+import { ArrowUpRightIcon, HeartPulseIcon, PowerIcon } from "@leash/icons";
 import {
   Button,
   Card,
@@ -15,7 +16,6 @@ import {
   TableHeader,
   TableRow,
 } from "@leash/ui";
-import { ArrowUpRight, HeartPulse, Power } from "lucide-react";
 import { flagsmithLinks } from "@/lib/format";
 import { usePlatform } from "@/lib/platform";
 import { useLeash } from "@/lib/store";
@@ -34,7 +34,7 @@ function FlagsmithLink({ href, children }: { href?: string; children: React.Reac
       className="focus-ring inline-flex items-center gap-1 whitespace-nowrap rounded-sm text-13 text-gray-900 transition-colors hover:text-gray-1000"
     >
       {children}
-      <ArrowUpRight className="size-3.5" aria-hidden />
+      <ArrowUpRightIcon className="size-3.5" aria-hidden />
     </a>
   );
 }
@@ -66,14 +66,14 @@ export function CapabilitiesPage() {
   return (
     <Page>
       <PageHeader
-        title="Capabilities"
+        title="Policies"
         description="The risky powers Leash knows about. Each one is a Flagsmith feature that is off by default. Change a policy here and it's written to Flagsmith; segments and overrides live there too, and Leash enforces them on every call."
         actions={
           links ? (
             <Button asChild variant="secondary">
               <a href={links.features} target="_blank" rel="noreferrer">
                 Open Flagsmith
-                <ArrowUpRight aria-hidden />
+                <ArrowUpRightIcon aria-hidden />
               </a>
             </Button>
           ) : null
@@ -95,7 +95,7 @@ export function CapabilitiesPage() {
               kill?.on ? "bg-red-200 text-red-900" : "bg-gray-alpha-200 text-gray-1000",
             )}
           >
-            <Power className="size-4" aria-hidden />
+            <PowerIcon className="size-4" aria-hidden />
           </span>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
@@ -180,7 +180,7 @@ export function CapabilitiesPage() {
                               className="mb-0.5 flex items-center gap-1.5 font-medium text-red-900"
                               title={h.reason}
                             >
-                              <HeartPulse className="size-3.5" aria-hidden />
+                              <HeartPulseIcon className="size-3.5" aria-hidden />
                               Unhealthy in Flagsmith
                             </span>
                           ) : null}

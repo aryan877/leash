@@ -1,5 +1,6 @@
 "use client";
 
+import { AlertTriangleIcon, KeyIcon } from "@leash/icons";
 import {
   Button,
   Card,
@@ -25,7 +26,6 @@ import {
   TableHeader,
   TableRow,
 } from "@leash/ui";
-import { KeyRound, TriangleAlert } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 
@@ -102,7 +102,7 @@ export function TokenCreator({
         />
       </Field>
       <Button type="submit" variant="primary" size="md" loading={busy} className="sm:mb-6">
-        <KeyRound aria-hidden />
+        <KeyIcon aria-hidden />
         Create token
       </Button>
     </form>
@@ -114,7 +114,7 @@ export function RevealedToken({ token }: { token: CreatedToken }) {
   return (
     <Card className="overflow-hidden shadow-[0_0_0_1px_var(--ds-amber-500)]">
       <div className="flex items-start gap-2.5 border-b bg-amber-100 px-4 py-2.5 text-13 text-amber-1000">
-        <TriangleAlert className="mt-0.5 size-4 shrink-0 text-amber-900" aria-hidden />
+        <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-amber-900" aria-hidden />
         Copy “{token.name}” now. Leash stores only a hash, so this is the only time you'll see it.
       </div>
       <div className="flex items-center gap-2 px-4 py-3">
@@ -211,7 +211,7 @@ export function TokenTable({
     return (
       <Card>
         <EmptyState
-          icon={<KeyRound />}
+          icon={<KeyIcon />}
           title="No agent tokens yet"
           description="Create one per machine or CI runner. The hook sends it with every risky action."
         />

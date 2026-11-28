@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, CircleX, Hand, Info } from "lucide-react";
+import { CheckIcon, HandIcon, InfoIcon, XCircleIcon } from "@leash/icons";
 import { Toaster as Sonner } from "sonner";
 
 /** Sonner, dressed in Geist: dark card, hairline ring, quiet icons. */
@@ -11,10 +11,10 @@ export function Toaster() {
       theme="dark"
       gap={8}
       icons={{
-        success: <Check className="size-4 text-green-900" />,
-        error: <CircleX className="size-4 text-red-900" />,
-        warning: <Hand className="size-4 text-amber-900" />,
-        info: <Info className="size-4 text-gray-900" />,
+        success: <CheckIcon className="size-4 text-green-900" />,
+        error: <XCircleIcon className="size-4 text-red-900" />,
+        warning: <HandIcon className="size-4 text-amber-900" />,
+        info: <InfoIcon className="size-4 text-gray-900" />,
       }}
       toastOptions={{
         unstyled: true,

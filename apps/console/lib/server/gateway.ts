@@ -11,7 +11,7 @@ export function actionFor(method: string, path: string): Action {
   if (method === "GET" || method === "HEAD") return "view";
   if (/^\/v1\/approvals\/[^/]+$/.test(path)) return "approve";
   if (/^\/v1\/grants(\/[^/]+\/revoke)?$/.test(path)) return "grant";
-  if (path === "/v1/kill") return "kill";
+  if (path === "/v1/kill" || /^\/v1\/agents\/[^/]+\/stop$/.test(path)) return "kill";
   if (path.startsWith("/v1/org/flagsmith")) return "flagsmith";
   if (path.startsWith("/v1/policies/") || path.startsWith("/v1/autonomy")) return "policy";
   return "policy";

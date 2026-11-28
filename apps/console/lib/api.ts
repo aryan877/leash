@@ -1,4 +1,6 @@
 import {
+  type AgentDetail,
+  AgentDetailSchema,
   type AgentSummary,
   AgentSummarySchema,
   type Approval,
@@ -13,6 +15,10 @@ import {
   KillSwitchSchema,
   type LeashEvent,
   LeashEventSchema,
+  type SessionSummary,
+  SessionSummarySchema,
+  type TimelineItem,
+  TimelineItemSchema,
 } from "@leash/core";
 
 export type CapabilityRow = CapabilityInfo & {
@@ -193,6 +199,23 @@ export function createApi(org: string) {
       const parsed = AutonomyExperimentSchema.safeParse(data);
       return parsed.success ? parsed.data : null;
     },
+    /** Live sessions for the sidebar, newest activity first. */
+    sessions: async () =>
+      list<SessionSummary>(SessionSummarySchema, await request("/v1/sessions"), "session"),
+    /** The whole timeline, or only what happened after `after` (an ISO time). */
+    timeline: async (key: string, after?: string) =>
+      list<TimelineItem>(
+        TimelineItemSchema,
+        await request(
+          `/v1/sessions/${encodeURIComponent(key)}/timeline${after ? `?after=${encodeURIComponent(after)}` : ""}`,
+        ),
+        "timeline item",
+      ),
+    agent: async (agentId: string): Promise<AgentDetail> =>
+      AgentDetailSchema.parse(await request(`/v1/agents/${encodeURIComponent(agentId)}`)),
+    /** Per-agent kill: an identity override of leash_kill_switch for this one agent. */
+    stopAgent: async (agentId: string, on: boolean, reason?: string) =>
+      post(`/v1/agents/${encodeURIComponent(agentId)}/stop`, reason ? { on, reason } : { on }),
     flagsmith: async () => (await request("/v1/org/flagsmith")) as FlagsmithStatus,
     /** Connects (or re-provisions) Flagsmith, reporting each checklist step as it lands. */
     connectFlagsmith: async (

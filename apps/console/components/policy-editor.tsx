@@ -1,5 +1,6 @@
 "use client";
 
+import { ArrowUpRightIcon, CheckIcon } from "@leash/icons";
 import {
   Button,
   cn,
@@ -15,7 +16,6 @@ import {
   StatusDot,
   Switch,
 } from "@leash/ui";
-import { ArrowUpRight, Check } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { CapabilityRow, PolicyChange } from "@/lib/api";
 import { useLeash } from "@/lib/store";
@@ -72,9 +72,9 @@ export function SavedToFlagsmith({ state, href }: { state: SaveState; href?: str
       rel="noreferrer"
       className="inline-flex animate-fade-in items-center gap-1 whitespace-nowrap text-12 text-green-900 hover:underline"
     >
-      <Check className="size-3.5" aria-hidden />
+      <CheckIcon className="size-3.5" aria-hidden />
       Saved to Flagsmith
-      <ArrowUpRight className="size-3" aria-hidden />
+      <ArrowUpRightIcon className="size-3" aria-hidden />
     </a>
   );
 }

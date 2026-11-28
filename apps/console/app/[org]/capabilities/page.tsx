@@ -1,8 +1,6 @@
-import type { Metadata } from "next";
-import { CapabilitiesPage } from "@/components/capabilities-page";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = { title: "Capabilities · Leash" };
-
-export default function Page() {
-  return <CapabilitiesPage />;
+/** v2 URL, kept working. */
+export default async function Page({ params }: { params: Promise<{ org: string }> }) {
+  redirect(`/${(await params).org}/settings/policies`);
 }

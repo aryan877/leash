@@ -175,3 +175,35 @@ export function healthText(health: {
   const reason = health.reason.trim().replace(/\.$/, "");
   return `Leash marked ${health.feature} ${health.status} in Flagsmith${reason ? `: ${reason}` : ""}`;
 }
+
+/** Two-word names for tight places (sidebar rows, inspector). */
+export const shortCapability: Record<CapabilityId, string> = {
+  prod_db_read: "prod read",
+  prod_db_write: "prod write",
+  infra_destroy: "infra destroy",
+  prod_deploy: "prod deploy",
+  git_push_protected: "protected push",
+  git_rewrite: "history rewrite",
+  bulk_delete: "bulk delete",
+  secrets_read: "secrets",
+  network_egress: "send data out",
+  package_publish: "publish",
+};
+
+/** "claude-code@aryans-mac#ses_1" → the agent id. */
+export const agentOfSession = (key: string) => key.split("#")[0] ?? key;
+
+/** A power's Flagsmith reason (AgentDetail.powers[].reason) in plain words. */
+export function powerReasonText(raw: string | undefined, state: string): string | null {
+  if (!raw) return null;
+  const upper = raw.toUpperCase();
+  if (upper.includes("LEASH_KILL_SWITCH") || state === "stopped") return "agent stopped";
+  if (upper.includes("IDENTITY_OVERRIDE"))
+    return state === "granted" ? "identity override (grant)" : "identity override";
+  const segment = raw.match(/segment\s*[=:]\s*([^;,]+)/i)?.[1]?.trim();
+  if (segment || upper.includes("TARGETING_MATCH"))
+    return segment ? `segment ${segment} matched` : "segment matched";
+  if (upper.includes("SPLIT")) return "experiment split";
+  if (upper.includes("DEFAULT")) return state === "allowed" ? "on by default" : "default off";
+  return raw.toLowerCase();
+}

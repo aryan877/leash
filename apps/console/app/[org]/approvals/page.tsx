@@ -1,8 +1,14 @@
-import type { Metadata } from "next";
-import { ApprovalsPage } from "@/components/approvals-page";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = { title: "Approvals · Leash" };
-
-export default function Page() {
-  return <ApprovalsPage />;
+/** v2 link (and approval emails): the Inbox focuses the request. */
+export default async function Page({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ org: string }>;
+  searchParams: Promise<{ approval?: string }>;
+}) {
+  const { org } = await params;
+  const { approval } = await searchParams;
+  redirect(`/${org}${approval ? `?approval=${encodeURIComponent(approval)}` : ""}`);
 }

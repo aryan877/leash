@@ -1,5 +1,8 @@
-import { redirect } from "next/navigation";
+import type { Metadata } from "next";
+import { Inbox } from "@/components/inbox";
 
-export default async function OrgHome({ params }: { params: Promise<{ org: string }> }) {
-  redirect(`/${(await params).org}/live`);
+export const metadata: Metadata = { title: "Inbox · Leash" };
+
+export default function Page() {
+  return <Inbox />;
 }
