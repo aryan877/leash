@@ -1,0 +1,114 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadConfig, parseEnvFile } from "../src/config";
+import { repoFromRemote, resolveAgent, shortHostname } from "../src/identity";
+
+let dir: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "leash-config-"));
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+describe("config", () => {
+  test("parseEnvFile keeps LEASH_* keys and strips quotes and comments", () => {
+    expect(
+      parseEnvFile(
+        'FLAGSMITH_ADMIN_KEY=secret\nexport LEASH_TOKEN="abc"\n# c\nLEASH_GATEWAY_URL=http://x:1 # local\n',
+      ),
+    ).toEqual({ LEASH_TOKEN: "abc", LEASH_GATEWAY_URL: "http://x:1" });
+  });
+
+  test("env beats .leash/config.json beats .env.local beats ~/.leash", () => {
+    const project = join(dir, "repo", "app");
+    mkdirSync(join(dir, "repo", ".git"), { recursive: true });
+    mkdirSync(join(dir, "repo", ".leash"), { recursive: true });
+    mkdirSync(project, { recursive: true });
+    mkdirSync(join(dir, "home", ".leash"), { recursive: true });
+    writeFileSync(
+      join(dir, "repo", ".leash", "config.json"),
+      JSON.stringify({ agentId: "from-json" }),
+    );
+    writeFileSync(
+      join(dir, "repo", ".env.local"),
+      "LEASH_AGENT_ID=from-dotenv\nLEASH_TOKEN=dotenv-token\nLEASH_APPROVAL_TIMEOUT_SECONDS=45\n",
+    );
+    writeFileSync(
+      join(dir, "home", ".leash", "config.json"),
+      JSON.stringify({ gatewayUrl: "http://home:9/", token: "home-token" }),
+    );
+    const config = loadConfig({
+      cwd: project,
+      env: { LEASH_TOKEN: "env-token" },
+      home: join(dir, "home"),
+      leashRoot: join(dir, "nowhere"),
+    });
+    expect(config).toMatchObject({
+      gatewayUrl: "http://home:9",
+      token: "env-token",
+      agentId: "from-json",
+      approvalTimeoutSeconds: 45,
+    });
+  });
+
+  test("defaults when nothing is configured; bad values are ignored", () => {
+    const config = loadConfig({
+      cwd: dir,
+      env: { LEASH_APPROVAL_TIMEOUT_SECONDS: "soon", LEASH_AGENT_TOOL: "vim" },
+      home: dir,
+      leashRoot: dir,
+    });
+    expect(config).toEqual({
+      gatewayUrl: "http://localhost:8788",
+      approvalTimeoutSeconds: 120,
+      sources: [],
+    });
+  });
+});
+
+describe("identity", () => {
+  test("shortHostname", () => {
+    expect(shortHostname("Aryans-MacBook-Pro-2.local")).toBe("aryans-macbook-pro-2");
+    expect(shortHostname("ci_runner 7.internal")).toBe("ci-runner-7");
+  });
+
+  test("repoFromRemote", () => {
+    expect(repoFromRemote("git@github.com:acme/rental.git")).toBe("acme/rental");
+    expect(repoFromRemote("https://github.com/acme/rental/")).toBe("acme/rental");
+  });
+
+  test("resolveAgent: tool@host, git owner, remote repo; config overrides", () => {
+    const git = (args: string[]) =>
+      args[0] === "config"
+        ? "Aryan"
+        : args[0] === "remote"
+          ? "git@github.com:acme/rental.git"
+          : undefined;
+    expect(
+      resolveAgent({
+        tool: "claude-code",
+        cwd: "/x/rental",
+        config: {},
+        git,
+        host: "Mac.local",
+        sessionId: "s",
+      }),
+    ).toEqual({
+      id: "claude-code@mac",
+      tool: "claude-code",
+      owner: "Aryan",
+      repo: "acme/rental",
+      sessionId: "s",
+    });
+    expect(
+      resolveAgent({
+        tool: "claude-code",
+        cwd: "/x/rental",
+        config: { agentId: "codex@ci", agentTool: "codex" },
+        git: () => undefined,
+        env: { USER: "aryan" },
+      }),
+    ).toEqual({ id: "codex@ci", tool: "codex", owner: "aryan", repo: "rental" });
+  });
+});

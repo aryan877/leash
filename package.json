@@ -3,7 +3,10 @@
   "private": true,
   "type": "module",
   "packageManager": "bun@1.2.23",
-  "workspaces": ["apps/*", "packages/*"],
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
   "scripts": {
     "dev": "turbo run dev",
     "build": "turbo run build",
@@ -13,7 +16,10 @@
     "format": "biome format --write .",
     "bootstrap": "bun scripts/bootstrap.ts",
     "demo:up": "docker compose -p leash-demo -f demo/compose.yml up -d",
-    "demo:down": "docker compose -p leash-demo -f demo/compose.yml down"
+    "demo:down": "docker compose -p leash-demo -f demo/compose.yml down",
+    "leash": "bun packages/hooks/src/cli.ts",
+    "gateway": "bun --cwd apps/gateway start",
+    "console": "bun --cwd apps/console dev"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8",

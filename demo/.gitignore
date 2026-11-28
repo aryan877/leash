@@ -1,0 +1,5 @@
+# Per-machine hook installs (absolute paths) and demo working files.
+rental-app/.claude/
+rental-app/.opencode/
+rental-app/.env
+rental-app/drift.sql

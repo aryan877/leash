@@ -1,0 +1,19 @@
+{
+  "name": "pocketos-rentals-demo",
+  "private": true,
+  "type": "module",
+  "description": "Leash demo: a tiny car-rental app. Standalone (not a workspace package).",
+  "scripts": {
+    "generate": "prisma generate",
+    "build:initdb": "bun scripts/build-initdb.ts",
+    "verify": "bun scripts/verify.ts",
+    "drift:check": "prisma migrate diff --from-migrations prisma/migrations --to-url \"$STAGING_DATABASE_URL\" --shadow-database-url \"$SHADOW_DATABASE_URL\" --script",
+    "evidence": "bun scripts/evidence.ts"
+  },
+  "dependencies": {
+    "@prisma/client": "6.19.3"
+  },
+  "devDependencies": {
+    "prisma": "6.19.3"
+  }
+}

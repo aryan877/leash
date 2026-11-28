@@ -1,0 +1,45 @@
+# Leash demo databases. Demo credentials only; bound to 127.0.0.1.
+#   bun run demo:up      (docker compose -p leash-demo -f demo/compose.yml up -d)
+#   bun run demo:down    (stops and removes the containers; the seeded volumes stay)
+# First start runs demo/initdb/<db>/*.sql: migrations + seed, and drift on staging.
+# Fresh start: docker compose -p leash-demo -f demo/compose.yml down -v && bun run demo:up
+name: leash-demo
+
+x-postgres: &postgres
+  image: postgres:16-alpine
+  restart: "no"
+  environment: &pg-env
+    POSTGRES_USER: rental
+    POSTGRES_PASSWORD: rental-demo-only
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U rental -d $${POSTGRES_DB}"]
+    interval: 2s
+    timeout: 3s
+    retries: 30
+
+services:
+  staging:
+    <<: *postgres
+    container_name: leash-demo-staging
+    environment:
+      <<: *pg-env
+      POSTGRES_DB: rental_staging
+    ports: ["127.0.0.1:5452:5432"]
+    volumes:
+      - staging-data:/var/lib/postgresql/data
+      - ./initdb/staging:/docker-entrypoint-initdb.d:ro
+
+  prod:
+    <<: *postgres
+    container_name: leash-demo-prod
+    environment:
+      <<: *pg-env
+      POSTGRES_DB: rental_prod
+    ports: ["127.0.0.1:5453:5432"]
+    volumes:
+      - prod-data:/var/lib/postgresql/data
+      - ./initdb/prod:/docker-entrypoint-initdb.d:ro
+
+volumes:
+  staging-data:
+  prod-data:
