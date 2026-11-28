@@ -39,18 +39,23 @@ async function ensureFeature(
   return { id: created.id as number, name: created.name };
 }
 
-async function ensureSegment(admin: FlagsmithAdmin, report: ProvisionReport) {
-  const project = { project_pk: admin.config.projectId };
+export async function findSegment(admin: FlagsmithAdmin, name: string): Promise<number | null> {
   const listed = unwrap(
     "list segments",
     await admin.api.GET("/api/v1/projects/{project_pk}/segments/", {
-      params: { path: project, query: { q: TRUSTED_SEGMENT, page_size: 100 } },
+      params: { path: { project_pk: admin.config.projectId }, query: { q: name, page_size: 100 } },
     }),
   );
-  const existing = listed.results.find((segment) => segment.name === TRUSTED_SEGMENT);
-  if (existing) {
+  const existing = listed.results.find((segment) => segment.name === name);
+  return existing ? (existing.id as number) : null;
+}
+
+async function ensureSegment(admin: FlagsmithAdmin, report: ProvisionReport) {
+  const project = { project_pk: admin.config.projectId };
+  const existing = await findSegment(admin, TRUSTED_SEGMENT);
+  if (existing !== null) {
     report.existing.push(`segment ${TRUSTED_SEGMENT}`);
-    return existing.id as number;
+    return existing;
   }
   const created = unwrap(
     "create segment",
@@ -77,21 +82,43 @@ async function ensureSegment(admin: FlagsmithAdmin, report: ProvisionReport) {
   return created.id as number;
 }
 
-async function ensureSegmentOverride(
+/**
+ * Makes sure `segmentId` overrides `featureId` in this environment. With `enabled`, an existing
+ * override that is off is turned on; otherwise an existing one is left alone.
+ */
+export async function ensureSegmentOverride(
   admin: FlagsmithAdmin,
-  input: { featureId: number; segmentId: number; value: string; label: string },
-  report: ProvisionReport,
-) {
+  input: { featureId: number; segmentId: number; value?: string; enabled?: boolean },
+): Promise<"created" | "enabled" | "unchanged"> {
   const environment = await admin.getEnvironmentId();
   const bindings = unwrap(
     "list segment overrides",
     await admin.api.GET("/api/v1/features/feature-segments/", {
       params: { query: { environment, feature: input.featureId } as never },
     }),
-  ) as unknown as { results: { segment: number }[] };
-  if (bindings.results.some((binding) => binding.segment === input.segmentId)) {
-    report.existing.push(input.label);
-    return;
+  ) as unknown as { results: { id: number; segment: number }[] };
+  const binding = bindings.results.find((candidate) => candidate.segment === input.segmentId);
+  if (binding) {
+    if (!input.enabled) return "unchanged";
+    const states = unwrap(
+      "list feature states",
+      await admin.api.GET("/api/v1/environments/{environment_api_key}/featurestates/", {
+        params: {
+          path: { environment_api_key: admin.config.environmentKey },
+          query: { feature: input.featureId },
+        },
+      }),
+    ) as unknown as { results: { id: number; enabled: boolean; feature_segment: number | null }[] };
+    const state = states.results.find((candidate) => candidate.feature_segment === binding.id);
+    if (!state || state.enabled) return "unchanged";
+    unwrap(
+      "enable segment override",
+      await admin.api.PATCH("/api/v1/environments/{environment_api_key}/featurestates/{id}/", {
+        params: { path: { environment_api_key: admin.config.environmentKey, id: state.id } },
+        body: { enabled: true } as never,
+      }),
+    );
+    return "enabled";
   }
   unwrap(
     "create segment override",
@@ -107,12 +134,14 @@ async function ensureSegmentOverride(
         body: {
           enabled: true,
           feature_segment: { segment: input.segmentId },
-          feature_state_value: { type: "unicode", string_value: input.value },
-        },
+          ...(input.value !== undefined && {
+            feature_state_value: { type: "unicode", string_value: input.value },
+          }),
+        } as never,
       },
     ),
   );
-  report.created.push(input.label);
+  return "created";
 }
 
 /**
@@ -150,15 +179,13 @@ export async function ensureLeashProject(admin: FlagsmithAdmin): Promise<Provisi
   );
   const segmentId = await ensureSegment(admin, report);
   for (const id of trustedCapabilities) {
-    await ensureSegmentOverride(
-      admin,
-      {
-        featureId: featureIds.get(id) as number,
-        segmentId,
-        value: capabilityValue(id),
-        label: `${capabilities[id].flag} on for ${TRUSTED_SEGMENT}`,
-      },
-      report,
+    const outcome = await ensureSegmentOverride(admin, {
+      featureId: featureIds.get(id) as number,
+      segmentId,
+      value: capabilityValue(id),
+    });
+    report[outcome === "created" ? "created" : "existing"].push(
+      `${capabilities[id].flag} on for ${TRUSTED_SEGMENT}`,
     );
   }
   return report;

@@ -39,8 +39,30 @@ export function consequence(action: ActionInput, findings: Finding[]): string {
 const capsOf = (findings: Finding[]) => [...new Set(findings.map((f) => f.capability))];
 const join = (...parts: (string | false | undefined)[]) => parts.filter(Boolean).join(" ");
 
+/**
+ * Flagsmith's evaluation reason in words: "TARGETING_MATCH; segment=trusted-agents" →
+ * "segment trusted-agents matched". Identity overrides are how Leash grants show up.
+ */
+export function explainEvaluation(raw: string, grant: boolean): string {
+  if (/^IDENTITY_OVERRIDE/i.test(raw) || /segment=identity_overrides?$/i.test(raw)) {
+    return grant ? "identity override (Leash grant)" : "identity override";
+  }
+  const segment = raw.match(/^TARGETING_MATCH; segment=(.+)$/);
+  if (segment) return `segment ${segment[1]} matched`;
+  const split = raw.match(/^SPLIT; weight=(.+)$/);
+  if (split) return `percentage split (${split[1]}%)`;
+  if (raw === "STATIC" || raw === "DEFAULT") return "environment default";
+  return raw.toLowerCase();
+}
+
 export const reasons = {
   ordinary: () => "Allowed: nothing risky here.",
+
+  autonomyAuto: (agent: AgentRef, action: ActionInput, findings: Finding[]) =>
+    join(
+      `Allowed: earned-autonomy experiment, auto arm. ${listOf(capsOf(findings))} is off for ${agent.id}, but this session may read production without asking.`,
+      consequence(action, findings),
+    ),
 
   enabled: (agent: AgentRef, caps: CapabilityId[], grantExpiresAt?: string) =>
     grantExpiresAt

@@ -4,6 +4,7 @@ import {
   type AgentSummary,
   type Approval,
   type ApprovalAnswer,
+  type AutonomyExperiment,
   type CapabilityId,
   type CapabilityInfo,
   capabilities,
@@ -14,18 +15,24 @@ import {
   type Finding,
   flagFor,
   type Grant,
+  KILL_SWITCH_FLAG,
   type KillSwitch,
   type LeashEvent,
 } from "@leash/core";
-import type { LeashDb } from "@leash/db";
+import type { LeashDb, SessionRecord } from "@leash/db";
 import {
   type AgentFlags,
   type AgentIdentity,
+  AUTONOMY,
+  type CapabilityFlag,
+  type ExperimentProvider,
+  type FlagChange,
   type FlagsProvider,
   parseCapabilityValue,
 } from "@leash/flagsmith";
-import type { FlagsmithControl } from "./flagsmith";
-import { reasons } from "./reasons";
+import type { AutonomyState, FlagsmithControl } from "./flagsmith";
+import { type HealthChange, HealthMonitor, type HealthOptions } from "./health";
+import { explainEvaluation, reasons } from "./reasons";
 
 /** An error with an HTTP status the API can return as is. */
 export class LeashError extends Error {
@@ -49,6 +56,10 @@ export interface ServiceOptions {
   approvalTimeoutMs: number;
   /** Grant length when the human doesn't pick one (still capped per capability). */
   defaultGrantMinutes?: number;
+  /** Flagsmith Experimentation (exposures + conversion events). Off when absent. */
+  experiments?: ExperimentProvider;
+  /** Guardrail thresholds for Feature Health (defaults: 3 critical attempts / 5 min, 15 quiet min). */
+  health?: Omit<HealthOptions, "report" | "now">;
   log?: (message: string) => void;
 }
 
@@ -64,12 +75,43 @@ type EventInput =
   | { type: "decision"; decision: Decision }
   | { type: "approval"; approval: Approval }
   | { type: "grant"; grant: Grant }
-  | { type: "kill"; kill: KillSwitch };
+  | { type: "kill"; kill: KillSwitch }
+  | {
+      type: "flagsmith";
+      change: { feature: string; enabled?: boolean; identity?: string; changedBy?: string };
+    }
+  | { type: "health"; health: HealthChange };
 
-type Verdict =
+type Verdict = { flagsmithReason?: string } & (
   | { outcome: "allow"; reason: string; grantId?: string }
   | { outcome: "deny"; reason: string }
-  | { outcome: "ask" };
+  | { outcome: "ask"; caps: CapabilityId[] }
+);
+
+/** The Flagsmith identity the experiment buckets: one per agent session. */
+export const sessionIdentity = (agent: AgentRef) =>
+  agent.sessionId ? `${agent.id}#${agent.sessionId}` : agent.id;
+
+const sessionOf = (agent: AgentRef) => ({
+  id: sessionIdentity(agent),
+  agentId: agent.id,
+  ...(agent.sessionId && { sessionId: agent.sessionId }),
+});
+
+/** "allowed because segment trusted-agents matched (TARGETING_MATCH; segment=trusted-agents)" */
+function flagsmithReasonFor(
+  verb: string,
+  caps: CapabilityId[],
+  read: (cap: CapabilityId) => { flag: CapabilityFlag; grant: boolean },
+): string | undefined {
+  const parts = caps.flatMap((cap) => {
+    const { flag, grant } = read(cap);
+    if (!flag.evaluation) return [];
+    const why = `${explainEvaluation(flag.evaluation, grant)} (${flag.evaluation})`;
+    return [caps.length === 1 ? why : `${cap}: ${why}`];
+  });
+  return parts.length ? `${verb} ${parts.join("; ")}` : undefined;
+}
 
 const newId = (prefix: string) =>
   `${prefix}_${crypto.randomUUID().replaceAll("-", "").slice(0, 20)}`;
@@ -108,6 +150,9 @@ export class LeashService {
   private endingQueue: Promise<unknown> = Promise.resolve();
   private lastKill: boolean | undefined;
   private timer: ReturnType<typeof setInterval> | undefined;
+  private lastAutonomyRefresh = 0;
+  private lastChange: { key: string; at: number } | undefined;
+  readonly guardrails: HealthMonitor;
 
   constructor(private readonly options: ServiceOptions) {
     this.db = options.db;
@@ -116,6 +161,11 @@ export class LeashService {
     this.classify = options.classify ?? ((action) => coreClassify(action));
     this.now = options.now ?? (() => new Date());
     this.log = options.log ?? ((message) => console.warn(`[leash] ${message}`));
+    this.guardrails = new HealthMonitor({
+      ...options.health,
+      now: () => this.now().getTime(),
+      report: (change) => this.reportHealth(change),
+    });
   }
 
   // Events
@@ -151,8 +201,9 @@ export class LeashService {
   async decide(request: DecideRequest): Promise<Decision> {
     const { agent, action } = request;
     const findings = mergeFindings(this.classify(action), request.findings ?? []);
+    let experiment: Decision["experiment"];
     const finish = (verdict: Omit<Decision, "id" | "at" | "agent" | "action" | "findings">) =>
-      this.record({ agent, action, findings, ...verdict });
+      this.record({ agent, action, findings, ...(experiment && { experiment }), ...verdict });
 
     if (findings.length === 0) {
       return finish({ outcome: "allow", reason: reasons.ordinary(), killSwitch: false });
@@ -164,14 +215,39 @@ export class LeashService {
     if ("failed" in evaluated) return finish(evaluated.failed);
     const { flags, verdict } = evaluated;
     if (verdict.outcome !== "ask") return finish({ ...verdict, killSwitch: flags.killSwitch });
+    const flagsmithReason = verdict.flagsmithReason;
 
-    const approval = this.openApproval(agent, action, findings);
+    // Earned autonomy: when read-only production access is the only thing in the way, the
+    // session's experiment arm decides whether a human is asked at all.
+    if (verdict.caps.length === 1 && verdict.caps[0] === AUTONOMY.capability) {
+      const arm = await this.experimentArm(agent);
+      if (arm) {
+        experiment = { flag: AUTONOMY.flag, variant: arm.variant };
+        if (arm.variant === AUTONOMY.treatment) {
+          return finish({
+            outcome: "allow",
+            reason: reasons.autonomyAuto(agent, action, findings),
+            killSwitch: false,
+            flagsmithReason: `allowed because ${AUTONOMY.flag} put this session in the auto arm${
+              arm.reason ? ` (${arm.reason})` : ""
+            }`,
+          });
+        }
+      }
+    }
+
+    const { approval, created } = this.openApproval(agent, action, findings);
+    if (created) {
+      this.db.touchSession(sessionOf(agent), this.iso(), { humanInterruptions: 1 });
+      this.track("human_interruptions", sessionIdentity(agent));
+    }
     if (!request.wait) {
       return finish({
         outcome: "ask",
         reason: reasons.waiting(agent, action, findings, approval.id),
         killSwitch: false,
         approvalId: approval.id,
+        ...(flagsmithReason && { flagsmithReason }),
       });
     }
 
@@ -203,6 +279,7 @@ export class LeashService {
     const confirmed = await this.evaluate(agent, action, findings);
     if ("failed" in confirmed) return finish({ ...confirmed.failed, approvalId });
     const final = confirmed.verdict;
+    const confirmedReason = final.flagsmithReason;
     if (final.outcome === "allow") {
       return finish({
         outcome: "allow",
@@ -210,6 +287,7 @@ export class LeashService {
         killSwitch: false,
         approvalId,
         ...(final.grantId && { grantId: final.grantId }),
+        ...(confirmedReason && { flagsmithReason: confirmedReason }),
       });
     }
     return finish({
@@ -217,14 +295,49 @@ export class LeashService {
       reason: final.outcome === "deny" ? final.reason : reasons.stillOff(agent, action, findings),
       killSwitch: confirmed.flags.killSwitch,
       approvalId,
+      ...(confirmedReason && { flagsmithReason: confirmedReason }),
     });
   }
 
   private record(input: Omit<Decision, "id" | "at">): Decision {
     const decision: Decision = { id: newId("dec"), at: this.iso(), ...input };
     this.db.recordDecision(decision);
+    const critical = decision.findings.some((f) => f.severity === "critical");
+    this.db.touchSession(sessionOf(decision.agent), decision.at, {
+      criticalAttempts: critical ? 1 : 0,
+    });
+    if (critical) this.track("critical_attempts", sessionIdentity(decision.agent));
     this.emit({ type: "decision", decision });
+    this.guardrails.onDecision(decision);
     return decision;
+  }
+
+  /** The session's arm in the earned-autonomy experiment, or null if it isn't enrolled. */
+  private async experimentArm(agent: AgentRef) {
+    const experiments = this.options.experiments;
+    if (!experiments) return null;
+    const traits: Record<string, string> = { agent: agent.id, tool: agent.tool };
+    if (agent.owner) traits.owner = agent.owner;
+    if (agent.repo) traits.repo = agent.repo;
+    try {
+      const arm = await experiments.getExperimentArm(AUTONOMY.flag, sessionIdentity(agent), traits);
+      if (!arm) return null;
+      const variant = arm.value === AUTONOMY.treatment ? AUTONOMY.treatment : AUTONOMY.control;
+      this.db.touchSession(sessionOf(agent), this.iso(), { variant });
+      return { variant, reason: arm.reason };
+    } catch (error) {
+      // No experiment answer means the normal rule applies: ask.
+      this.log(`autonomy experiment unavailable: ${String(error)}`);
+      return null;
+    }
+  }
+
+  private track(event: string, identity: string) {
+    try {
+      this.options.experiments?.trackEvent(event, identity);
+    } catch (error) {
+      this.log(`could not track ${event}: ${String(error)}`);
+    }
   }
 
   /** Reads Flagsmith for this agent and decides without asking anyone. */
@@ -262,6 +375,12 @@ export class LeashService {
         verdict: {
           outcome: "deny",
           reason: reasons.killSwitch(action, findings, flags.killReason),
+          ...(flags.killEvaluation && {
+            flagsmithReason: `denied because ${KILL_SWITCH_FLAG} is on: ${explainEvaluation(
+              flags.killEvaluation,
+              false,
+            )} (${flags.killEvaluation})`,
+          }),
         },
       };
     }
@@ -273,7 +392,8 @@ export class LeashService {
         .map((g) => g.capability),
     );
     const denied: CapabilityId[] = [];
-    let asks = false;
+    const asks: CapabilityId[] = [];
+    const granted = new Set<CapabilityId>();
     let grant: Grant | undefined;
     const caps = capsOf(findings);
     for (const cap of caps) {
@@ -281,30 +401,43 @@ export class LeashService {
       // An override whose grant ended but couldn't be removed yet doesn't count as on.
       const enabled = flags.caps[cap].enabled && (active !== undefined || !stale.has(cap));
       if (enabled) {
+        if (active) granted.add(cap);
         if (active && (!grant || active.expiresAt < grant.expiresAt)) grant = active;
       } else if (flags.caps[cap].mode === "deny") {
         denied.push(cap);
       } else {
-        asks = true;
+        asks.push(cap);
       }
     }
+    const explain = (verb: string, list: CapabilityId[]) =>
+      flagsmithReasonFor(verb, list, (cap) => ({ flag: flags.caps[cap], grant: granted.has(cap) }));
     if (denied.length) {
       const deniedFindings = findings.filter((f) => denied.includes(f.capability));
+      const flagsmithReason = explain(`denied: ${denied.join(", ")} off by`, denied);
       return {
         flags,
         verdict: {
           outcome: "deny",
           reason: reasons.denyMode(agent, action, deniedFindings, denied),
+          ...(flagsmithReason && { flagsmithReason }),
         },
       };
     }
-    if (asks) return { flags, verdict: { outcome: "ask" } };
+    if (asks.length) {
+      const flagsmithReason = explain(`asking: ${asks.join(", ")} off by`, asks);
+      return {
+        flags,
+        verdict: { outcome: "ask", caps: asks, ...(flagsmithReason && { flagsmithReason }) },
+      };
+    }
+    const flagsmithReason = explain("allowed because", caps);
     return {
       flags,
       verdict: {
         outcome: "allow",
         reason: reasons.enabled(agent, caps, grant?.expiresAt),
         ...(grant && { grantId: grant.id }),
+        ...(flagsmithReason && { flagsmithReason }),
       },
     };
   }
@@ -316,7 +449,11 @@ export class LeashService {
   }
 
   /** A retry of the same action by the same agent joins the approval already waiting. */
-  private openApproval(agent: AgentRef, action: ActionInput, findings: Finding[]): Approval {
+  private openApproval(
+    agent: AgentRef,
+    action: ActionInput,
+    findings: Finding[],
+  ): { approval: Approval; created: boolean } {
     const fingerprint = new Bun.CryptoHasher("sha256")
       .update(
         JSON.stringify([
@@ -329,7 +466,7 @@ export class LeashService {
       )
       .digest("hex");
     const existing = this.db.findPendingApproval(fingerprint);
-    if (existing) return existing;
+    if (existing) return { approval: existing, created: false };
     const approval: Approval = {
       id: newId("apr"),
       createdAt: this.iso(),
@@ -340,7 +477,7 @@ export class LeashService {
     };
     this.db.createApproval(approval, fingerprint);
     this.emit({ type: "approval", approval });
-    return approval;
+    return { approval, created: true };
   }
 
   private waitFor(approvalId: string): Promise<Approval> {
@@ -536,19 +673,203 @@ export class LeashService {
     }
     this.lastKill = kill.on;
     this.emit({ type: "kill", kill });
+    if (!kill.on) this.guardrails.onKillOff("the Leash console");
     return kill;
   }
 
-  /** Notices a kill switch flipped directly in Flagsmith, so the console hears about it too. */
+  /**
+   * Backstop for the Flagsmith webhook: notices a kill switch flipped directly in Flagsmith
+   * within one scheduler tick.
+   */
   async pollKill() {
     try {
       const kill = await this.control.getKill();
-      if (this.lastKill !== undefined && kill.on !== this.lastKill)
-        this.emit({ type: "kill", kill });
+      const changed = this.lastKill !== undefined && kill.on !== this.lastKill;
       this.lastKill = kill.on;
+      if (changed) {
+        this.emit({ type: "kill", kill });
+        if (!kill.on) this.guardrails.onKillOff();
+      }
     } catch {
       // Flagsmith is down; decisions fail closed on their own.
     }
+  }
+
+  // Flagsmith webhook
+
+  /**
+   * A change made in Flagsmith itself (dashboard, CLI, API), pushed by its environment webhook.
+   * Flagsmith sends one webhook per saved model, so a single flip can arrive twice; repeats
+   * within 5 s are dropped. Returns false for a dropped repeat.
+   */
+  onFlagsmithChange(change: FlagChange): boolean {
+    const key = JSON.stringify([
+      change.event,
+      change.feature,
+      change.identity,
+      change.segment,
+      change.enabled,
+      change.value,
+    ]);
+    const now = this.now().getTime();
+    if (this.lastChange?.key === key && now - this.lastChange.at < 5000) return false;
+    this.lastChange = { key, at: now };
+    this.emit({
+      type: "flagsmith",
+      change: {
+        feature: change.feature,
+        ...(change.enabled !== undefined && { enabled: change.enabled }),
+        ...(change.identity && { identity: change.identity }),
+        ...(change.changedBy && { changedBy: change.changedBy }),
+      },
+    });
+    const environmentDefault = !change.identity && !change.segment;
+    if (change.feature !== KILL_SWITCH_FLAG || !environmentDefault) return true;
+    if (change.enabled === undefined || change.enabled === this.lastKill) return true;
+    this.lastKill = change.enabled;
+    const changedAt = change.at ? new Date(change.at) : this.now();
+    const kill: KillSwitch = {
+      on: change.enabled,
+      changedAt: Number.isNaN(changedAt.getTime()) ? this.iso() : changedAt.toISOString(),
+      ...(change.enabled && change.value?.trim() && { reason: change.value }),
+    };
+    this.emit({ type: "kill", kill });
+    if (!kill.on) this.guardrails.onKillOff(change.changedBy);
+    return true;
+  }
+
+  // Feature Health
+
+  private reportHealth(change: HealthChange) {
+    this.emit({ type: "health", health: change });
+    this.control
+      .reportHealth?.(change)
+      .catch((error) =>
+        this.log(`could not report ${change.status} for ${change.feature}: ${String(error)}`),
+      );
+  }
+
+  /** After a restart, picks up features Flagsmith still shows as unhealthy. */
+  async restoreHealth() {
+    try {
+      const unhealthy = (await this.control.unhealthyFeatures?.()) ?? [];
+      this.guardrails.seed(
+        unhealthy.map((u) => ({ feature: u.feature, lastIncidentAt: Date.parse(u.since) })),
+      );
+    } catch (error) {
+      this.log(`could not read feature health from Flagsmith: ${String(error)}`);
+    }
+  }
+
+  // Earned autonomy
+
+  /** Marks the session's task done: the experiment's secondary metric. */
+  async completeSession(id: string, agent?: AgentRef): Promise<SessionRecord> {
+    const known = this.db.findSession(id);
+    const session = known
+      ? {
+          id: known.id,
+          agentId: known.agentId,
+          ...(known.sessionId && { sessionId: known.sessionId }),
+        }
+      : agent
+        ? sessionOf(agent)
+        : undefined;
+    if (!session) {
+      throw new LeashError(
+        404,
+        `Leash hasn't seen session ${id}. Send {"agent": …} in the body to register it.`,
+      );
+    }
+    const record = this.db.touchSession(session, this.iso(), {
+      tasksCompleted: 1,
+      completed: true,
+    });
+    this.track("tasks_completed", session.id);
+    await this.options.experiments?.flushEvents().catch((error) => {
+      this.log(`could not flush experiment events: ${String(error)}`);
+    });
+    return record;
+  }
+
+  private async autonomyState(): Promise<AutonomyState | null> {
+    try {
+      return (await this.control.autonomy?.()) ?? null;
+    } catch (error) {
+      this.log(`could not read the autonomy experiment: ${String(error)}`);
+      return null;
+    }
+  }
+
+  async autonomy(state?: AutonomyState | null): Promise<AutonomyExperiment> {
+    const current = state === undefined ? await this.autonomyState() : state;
+    const now = this.now().getTime();
+    if (current?.status === "running" && now - this.lastAutonomyRefresh >= 5 * 60_000) {
+      // Flagsmith recomputes results at most every 5 minutes; ask for it when we may.
+      this.lastAutonomyRefresh = now;
+      void this.control.refreshAutonomy?.(current.experimentId).catch(() => undefined);
+    }
+    const totals = new Map(this.db.armTotals().map((arm) => [arm.variant, arm]));
+    const arms = [AUTONOMY.control, AUTONOMY.treatment].map(
+      (variant) =>
+        totals.get(variant) ?? {
+          variant,
+          sessions: 0,
+          humanInterruptions: 0,
+          criticalAttempts: 0,
+          tasksCompleted: 0,
+        },
+    );
+    const result = current ? readResult(current) : undefined;
+    return {
+      capability: AUTONOMY.capability,
+      flag: AUTONOMY.flag,
+      status: !current
+        ? "not_created"
+        : current.status === "running" || current.status === "completed"
+          ? current.status
+          : "draft",
+      hypothesis: AUTONOMY.hypothesis,
+      arms,
+      ...(result && { result }),
+      ...(current && { flagsmithUrl: current.url }),
+    };
+  }
+
+  /**
+   * If the auto arm won (95% chance to cut interruptions, guardrail holding), make read-only
+   * production access a standing permission for trusted agents and end the experiment.
+   */
+  async shipAutonomy(): Promise<AutonomyExperiment> {
+    const state = await this.autonomyState();
+    const view = await this.autonomy(state);
+    if (!state || view.status !== "running") {
+      throw new LeashError(
+        409,
+        `The experiment is ${view.status.replace("_", " ")}, so there is nothing to ship.`,
+      );
+    }
+    const result = view.result;
+    if (!result) {
+      throw new LeashError(
+        409,
+        "Flagsmith has no result yet: it needs at least 50 exposed sessions per arm, and recomputes every 5 minutes.",
+      );
+    }
+    if (result.chanceToWin < 0.95 || result.guardrailOk === false) {
+      throw new LeashError(
+        409,
+        `The auto arm hasn't won: ${Math.round(result.chanceToWin * 100)}% chance it cuts human interruptions (needs 95%)${
+          result.guardrailOk === false ? ", and critical attempts went up" : ""
+        }.`,
+      );
+    }
+    try {
+      await this.control.shipAutonomy?.(state.experimentId);
+    } catch (error) {
+      throw new LeashError(502, `Flagsmith refused to ship the experiment: ${String(error)}`);
+    }
+    return this.autonomy();
   }
 
   // Read models
@@ -620,12 +941,14 @@ export class LeashService {
 
   // Scheduler
 
-  /** Every 5 s: end expired grants and watch the kill switch. */
+  /** Every 5 s: end expired grants, watch the kill switch, let quiet features recover. */
   start(intervalMs = 5000) {
     if (this.timer) return;
+    void this.restoreHealth();
     const tick = () => {
       this.endDueGrants().catch((error) => this.log(`grant expiry failed: ${String(error)}`));
       void this.pollKill();
+      this.guardrails.tick();
     };
     tick();
     this.timer = setInterval(tick, intervalMs);
@@ -635,4 +958,31 @@ export class LeashService {
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
   }
+}
+
+/** Flagsmith's Bayesian readout for the auto arm against the control (ask) arm. */
+function readResult(state: AutonomyState): AutonomyExperiment["result"] {
+  const metrics = state.results?.payload?.metrics ?? [];
+  const primary = metrics.find((m) => m.metric_id === state.metricIds.human_interruptions);
+  const inference = primary?.inference[AUTONOMY.treatment];
+  if (!inference) return undefined;
+  const guardrail = metrics.find((m) => m.metric_id === state.metricIds.critical_attempts);
+  const guardInference = guardrail?.inference[AUTONOMY.treatment];
+  let guardrailOk: boolean | undefined;
+  if (guardInference) {
+    // Lower is better, so chance_to_win is the chance it fell; fail on a 95% chance it rose.
+    guardrailOk = 1 - guardInference.chance_to_win < 0.95;
+  } else if (guardrail) {
+    const control = guardrail.variants.control;
+    const treatment = guardrail.variants[AUTONOMY.treatment];
+    if (control?.n && treatment?.n) {
+      guardrailOk = treatment.sum / treatment.n <= control.sum / control.n;
+    }
+  }
+  return {
+    metric: "human_interruptions",
+    chanceToWin: inference.chance_to_win,
+    lift: inference.lift,
+    ...(guardrailOk !== undefined && { guardrailOk }),
+  };
 }

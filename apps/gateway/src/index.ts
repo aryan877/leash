@@ -23,10 +23,19 @@ const admin = new FlagsmithAdmin({
 const service = new LeashService({
   db,
   flags,
-  control: adminControl(admin),
+  experiments: flags,
+  control: adminControl(admin, {
+    healthWebhookUrl: config.flagsmith.healthWebhookUrl,
+    environmentName: config.flagsmith.environmentName,
+  }),
   approvalTimeoutMs: config.approvalTimeoutSeconds * 1000,
 });
-const app = createApp(service, { token: config.token, consoleOrigins: config.consoleOrigins });
+const app = createApp(service, {
+  token: config.token,
+  consoleOrigins: config.consoleOrigins,
+  webhookSecret: config.webhookSecret,
+  lockReads: config.lockReads,
+});
 
 const server = Bun.serve({
   hostname: config.host,
@@ -39,12 +48,14 @@ service.start();
 
 const flagsmithUp = await flags.ping();
 console.log(
-  `Leash gateway on http://${server.hostname}:${server.port} · Flagsmith ${flagsmithUp ? "reachable" : "UNREACHABLE (failing closed)"} at ${config.flagsmith.apiUrl} · db ${config.dbPath}`,
+  `Leash gateway on http://${server.hostname}:${server.port} · Flagsmith ${flagsmithUp ? "reachable" : "UNREACHABLE (failing closed)"} at ${config.flagsmith.apiUrl} · db ${config.dbPath} · webhook ${config.webhookSecret ? "signed" : "off"} · health ${config.flagsmith.healthWebhookUrl ? "on" : "off"}`,
 );
 
-const shutdown = () => {
+const shutdown = async () => {
   service.stop();
   void server.stop(true);
+  // Send any buffered experiment events before exiting.
+  await Promise.race([flags.close(), Bun.sleep(2000)]).catch(() => undefined);
   db.close();
   process.exit(0);
 };

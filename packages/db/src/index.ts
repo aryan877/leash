@@ -20,7 +20,29 @@ import * as schema from "./schema";
 
 export * as schema from "./schema";
 
-const { agents, approvals, decisions, events, grants } = schema;
+const { agents, approvals, decisions, events, grants, sessions } = schema;
+
+/** A session's experiment arm and what happened in it. */
+export interface SessionRecord {
+  id: string;
+  agentId: string;
+  sessionId?: string;
+  variant?: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  completedAt?: string;
+  humanInterruptions: number;
+  criticalAttempts: number;
+  tasksCompleted: number;
+}
+
+export interface ArmTotals {
+  variant: string;
+  sessions: number;
+  humanInterruptions: number;
+  criticalAttempts: number;
+  tasksCompleted: number;
+}
 
 /** An agent as Leash has seen it; the gateway adds live capability states from Flagsmith. */
 export type AgentRecord = Omit<AgentSummary, "capabilities">;
@@ -54,6 +76,19 @@ const toGrant = (row: GrantRow): Grant =>
     approvalId: optional(row.approvalId),
     revokedAt: optional(row.revokedAt),
   });
+
+const toSession = (row: typeof sessions.$inferSelect): SessionRecord => ({
+  id: row.id,
+  agentId: row.agentId,
+  sessionId: optional(row.sessionId),
+  variant: optional(row.variant),
+  firstSeenAt: row.firstSeenAt,
+  lastSeenAt: row.lastSeenAt,
+  completedAt: optional(row.completedAt),
+  humanInterruptions: row.humanInterruptions,
+  criticalAttempts: row.criticalAttempts,
+  tasksCompleted: row.tasksCompleted,
+});
 
 const toAgent = (row: AgentRow): AgentRecord => ({
   agent: {
@@ -332,6 +367,83 @@ export class LeashDb {
 
   endGrant(id: string, at: string) {
     this.orm.update(grants).set({ endedAt: at }).where(eq(grants.id, id)).run();
+  }
+
+  // Sessions (earned-autonomy experiment)
+
+  /** Upserts a session and adds to its counters. A variant, once set, never changes. */
+  touchSession(
+    session: { id: string; agentId: string; sessionId?: string },
+    at: string,
+    change: {
+      variant?: string;
+      humanInterruptions?: number;
+      criticalAttempts?: number;
+      tasksCompleted?: number;
+      completed?: boolean;
+    } = {},
+  ): SessionRecord {
+    const add = {
+      humanInterruptions: change.humanInterruptions ?? 0,
+      criticalAttempts: change.criticalAttempts ?? 0,
+      tasksCompleted: change.tasksCompleted ?? 0,
+    };
+    const row = this.orm
+      .insert(sessions)
+      .values({
+        id: session.id,
+        agentId: session.agentId,
+        sessionId: session.sessionId ?? null,
+        variant: change.variant ?? null,
+        firstSeenAt: at,
+        lastSeenAt: at,
+        completedAt: change.completed ? at : null,
+        ...add,
+      })
+      .onConflictDoUpdate({
+        target: sessions.id,
+        set: {
+          lastSeenAt: at,
+          variant: sql`coalesce(${sessions.variant}, ${change.variant ?? null})`,
+          ...(change.completed && { completedAt: at }),
+          humanInterruptions: sql`${sessions.humanInterruptions} + ${add.humanInterruptions}`,
+          criticalAttempts: sql`${sessions.criticalAttempts} + ${add.criticalAttempts}`,
+          tasksCompleted: sql`${sessions.tasksCompleted} + ${add.tasksCompleted}`,
+        },
+      })
+      .returning()
+      .get();
+    return toSession(row as typeof sessions.$inferSelect);
+  }
+
+  /** By experiment identity, or by the bare session id an agent tool knows. */
+  findSession(idOrSessionId: string): SessionRecord | undefined {
+    const row =
+      this.orm.select().from(sessions).where(eq(sessions.id, idOrSessionId)).get() ??
+      this.orm
+        .select()
+        .from(sessions)
+        .where(eq(sessions.sessionId, idOrSessionId))
+        .orderBy(desc(sessions.lastSeenAt))
+        .get();
+    return row ? toSession(row) : undefined;
+  }
+
+  /** Per-arm totals over sessions Flagsmith put in the experiment. */
+  armTotals(): ArmTotals[] {
+    return this.orm
+      .select({
+        variant: sessions.variant,
+        sessions: sql<number>`count(*)`,
+        humanInterruptions: sql<number>`coalesce(sum(${sessions.humanInterruptions}), 0)`,
+        criticalAttempts: sql<number>`coalesce(sum(${sessions.criticalAttempts}), 0)`,
+        tasksCompleted: sql<number>`coalesce(sum(${sessions.tasksCompleted}), 0)`,
+      })
+      .from(sessions)
+      .where(isNotNull(sessions.variant))
+      .groupBy(sessions.variant)
+      .all()
+      .map((row) => ({ ...row, variant: row.variant as string }));
   }
 
   // Events

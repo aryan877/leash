@@ -135,6 +135,38 @@ describe("LeashDb", () => {
     expect(db.revokeGrant("nope", between)).toBeUndefined();
   });
 
+  test("sessions keep their first arm and sum per arm", () => {
+    const db = new LeashDb(":memory:");
+    const s1 = { id: "a#1", agentId: "a", sessionId: "1" };
+    db.touchSession(s1, "2026-11-28T10:00:00.000Z", { humanInterruptions: 1 });
+    db.touchSession(s1, "2026-11-28T10:01:00.000Z", { variant: "ask", criticalAttempts: 1 });
+    db.touchSession(s1, "2026-11-28T10:02:00.000Z", { variant: "auto" });
+    db.touchSession({ id: "b#2", agentId: "b", sessionId: "2" }, "2026-11-28T10:03:00.000Z", {
+      variant: "auto",
+      tasksCompleted: 1,
+      completed: true,
+    });
+    db.touchSession({ id: "c", agentId: "c" }, "2026-11-28T10:04:00.000Z", { criticalAttempts: 5 });
+    expect(db.findSession("1")).toMatchObject({ id: "a#1", variant: "ask", humanInterruptions: 1 });
+    expect(db.findSession("b#2")?.completedAt).toBe("2026-11-28T10:03:00.000Z");
+    expect(db.armTotals().sort((x, y) => x.variant.localeCompare(y.variant))).toEqual([
+      {
+        variant: "ask",
+        sessions: 1,
+        humanInterruptions: 1,
+        criticalAttempts: 1,
+        tasksCompleted: 0,
+      },
+      {
+        variant: "auto",
+        sessions: 1,
+        humanInterruptions: 0,
+        criticalAttempts: 0,
+        tasksCompleted: 1,
+      },
+    ]);
+  });
+
   test("events come back oldest first, and resume after an id", () => {
     const db = new LeashDb(":memory:");
     for (let i = 1; i <= 5; i++) {

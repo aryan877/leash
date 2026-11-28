@@ -28,6 +28,13 @@ const EnvSchema = z.object({
   FLAGSMITH_PROJECT_ID: z.coerce.number().int().positive(),
   FLAGSMITH_ENVIRONMENT_KEY: z.string().min(1),
   FLAGSMITH_SERVER_KEY: z.string().min(1),
+  FLAGSMITH_ENVIRONMENT_NAME: z.string().default("Agents"),
+  /** Feature Health webhook (bootstrap creates the provider). Health reports are off without it. */
+  FLAGSMITH_HEALTH_WEBHOOK_URL: z.url().optional(),
+  /** Secret Flagsmith signs its environment webhook with. */
+  LEASH_WEBHOOK_SECRET: z.string().min(16).optional(),
+  /** "1" requires the token on reads as well, for a gateway reachable beyond loopback. */
+  LEASH_LOCK_READS: z.enum(["0", "1", "true", "false"]).optional(),
   LEASH_TOKEN: z.string().min(16),
   LEASH_GATEWAY_HOST: z.string().default("127.0.0.1"),
   LEASH_GATEWAY_PORT: z.coerce.number().int().positive().default(8788),
@@ -55,7 +62,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       projectId: e.FLAGSMITH_PROJECT_ID,
       environmentKey: e.FLAGSMITH_ENVIRONMENT_KEY,
       serverKey: e.FLAGSMITH_SERVER_KEY,
+      environmentName: e.FLAGSMITH_ENVIRONMENT_NAME,
+      healthWebhookUrl: e.FLAGSMITH_HEALTH_WEBHOOK_URL,
     },
+    webhookSecret: e.LEASH_WEBHOOK_SECRET,
+    lockReads: e.LEASH_LOCK_READS === "1" || e.LEASH_LOCK_READS === "true",
     token: e.LEASH_TOKEN,
     host: e.LEASH_GATEWAY_HOST,
     port: e.LEASH_GATEWAY_PORT,

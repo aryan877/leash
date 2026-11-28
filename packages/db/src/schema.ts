@@ -73,10 +73,34 @@ export const events = sqliteTable(
     seq: integer("seq").primaryKey({ autoIncrement: true }),
     id: text("id").notNull().unique(),
     at: text("at").notNull(),
-    type: text("type", { enum: ["decision", "approval", "grant", "kill"] }).notNull(),
+    type: text("type", {
+      enum: ["decision", "approval", "grant", "kill", "flagsmith", "health"],
+    }).notNull(),
     json: text("json", { mode: "json" }).$type<LeashEvent>().notNull(),
   },
   (t) => [index("events_at").on(t.at)],
+);
+
+/**
+ * One agent session as the earned-autonomy experiment sees it. `id` is the Flagsmith identity the
+ * experiment buckets: `${agentId}#${sessionId}`, or the agent id when there's no session.
+ */
+export const sessions = sqliteTable(
+  "sessions",
+  {
+    id: text("id").primaryKey(),
+    agentId: text("agent_id").notNull(),
+    sessionId: text("session_id"),
+    /** Experiment arm ("ask" or "auto") once Flagsmith exposed this session to it. */
+    variant: text("variant"),
+    firstSeenAt: text("first_seen_at").notNull(),
+    lastSeenAt: text("last_seen_at").notNull(),
+    completedAt: text("completed_at"),
+    humanInterruptions: integer("human_interruptions").notNull().default(0),
+    criticalAttempts: integer("critical_attempts").notNull().default(0),
+    tasksCompleted: integer("tasks_completed").notNull().default(0),
+  },
+  (t) => [index("sessions_variant").on(t.variant), index("sessions_session").on(t.sessionId)],
 );
 
 /** Applied on every open, so there is no migration step at runtime. Mirrors the tables above. */
@@ -138,4 +162,18 @@ export const migrations = [
     json TEXT NOT NULL
   )`,
   "CREATE INDEX IF NOT EXISTS events_at ON events (at)",
+  `CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY NOT NULL,
+    agent_id TEXT NOT NULL,
+    session_id TEXT,
+    variant TEXT,
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    completed_at TEXT,
+    human_interruptions INTEGER NOT NULL DEFAULT 0,
+    critical_attempts INTEGER NOT NULL DEFAULT 0,
+    tasks_completed INTEGER NOT NULL DEFAULT 0
+  )`,
+  "CREATE INDEX IF NOT EXISTS sessions_variant ON sessions (variant)",
+  "CREATE INDEX IF NOT EXISTS sessions_session ON sessions (session_id)",
 ];

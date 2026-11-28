@@ -7,7 +7,17 @@
  */
 import { resolve } from "node:path";
 import { capabilityIds, KILL_SWITCH_FLAG } from "@leash/core";
-import { ensureLeashProject, FlagsmithAdmin, TRUSTED_SEGMENT } from "@leash/flagsmith";
+import {
+  AUTONOMY,
+  ensureAutonomyExperiment,
+  ensureEnvironmentWebhook,
+  ensureHealthProvider,
+  ensureLeashProject,
+  experimentUrl,
+  FlagsmithAdmin,
+  FlagsmithAdminError,
+  TRUSTED_SEGMENT,
+} from "@leash/flagsmith";
 
 const root = resolve(import.meta.dir, "..");
 const envFile = resolve(root, ".env.local");
@@ -151,8 +161,44 @@ const flagsmith = new FlagsmithAdmin({
 });
 const report = await ensureLeashProject(flagsmith);
 
-const randomToken = () =>
-  `leash_${Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString("base64url")}`;
+// Earned autonomy: warehouse, multivariate flag, metrics, and a running 50/50 experiment.
+const autonomy = await ensureAutonomyExperiment(flagsmith);
+if (autonomy.flag.created) report.created.push(AUTONOMY.flag);
+if (autonomy.created) report.created.push(`experiment "${AUTONOMY.experimentName}"`);
+report.created.push(...autonomy.metrics.created.map((name) => `metric ${name}`));
+
+// Feature Health: the gateway posts guardrail trips to this provider's webhook.
+const health = await ensureHealthProvider(flagsmith);
+if (health.created) report.created.push("feature health provider");
+
+const random = (prefix: string) =>
+  `${prefix}${Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString("base64url")}`;
+const randomToken = () => random("leash_");
+
+// Flagsmith calls the gateway on every flag change. Its containers reach the Mac's loopback
+// through host.docker.internal, so the gateway can stay bound to 127.0.0.1.
+const gatewayUrl = previous.get("LEASH_GATEWAY_URL") || "http://127.0.0.1:8788";
+const webhookUrl =
+  process.env.LEASH_WEBHOOK_URL ||
+  previous.get("LEASH_WEBHOOK_URL") ||
+  `http://host.docker.internal:${new URL(gatewayUrl).port || "8788"}/v1/flagsmith/webhook`;
+const webhookSecret = previous.get("LEASH_WEBHOOK_SECRET") || random("whsec_");
+let webhookNote = `${webhookUrl} (signed)`;
+try {
+  const webhook = await ensureEnvironmentWebhook(flagsmith, {
+    url: webhookUrl,
+    secret: webhookSecret,
+  });
+  if (webhook.created) report.created.push(`webhook ${webhookUrl}`);
+} catch (error) {
+  // Flagsmith refuses webhook URLs that resolve to private addresses (SSRF protection) unless the
+  // host is listed in its SSRF_ALLOWED_HOSTS setting. The gateway still polls the kill switch.
+  if (!(error instanceof FlagsmithAdminError) || error.status !== 400) throw error;
+  const host = new URL(webhookUrl).hostname;
+  webhookNote = `NOT REGISTERED: Flagsmith refused ${webhookUrl} (${JSON.stringify(error.detail)}).
+                Add SSRF_ALLOWED_HOSTS=${host} to the Flagsmith api and task-processor containers,
+                or set LEASH_WEBHOOK_URL to a public tunnel, then re-run bootstrap.`;
+}
 // Flagsmith-derived values are always refreshed; Leash settings keep any value already chosen.
 const owned: Record<string, string> = {
   FLAGSMITH_API_URL: flagsmithUrl,
@@ -160,8 +206,11 @@ const owned: Record<string, string> = {
   FLAGSMITH_PROJECT_ID: String(project.id),
   FLAGSMITH_ENVIRONMENT_KEY: environment.api_key,
   FLAGSMITH_SERVER_KEY: serverKey,
+  FLAGSMITH_HEALTH_WEBHOOK_URL: health.webhookUrl,
   LEASH_TOKEN: previous.get("LEASH_TOKEN") || randomToken(),
-  LEASH_GATEWAY_URL: previous.get("LEASH_GATEWAY_URL") || "http://127.0.0.1:8788",
+  LEASH_GATEWAY_URL: gatewayUrl,
+  LEASH_WEBHOOK_URL: webhookUrl,
+  LEASH_WEBHOOK_SECRET: webhookSecret,
   LEASH_APPROVAL_TIMEOUT_SECONDS: previous.get("LEASH_APPROVAL_TIMEOUT_SECONDS") || "120",
   LEASH_DB: previous.get("LEASH_DB") || ".leash/leash.sqlite",
 };
@@ -179,5 +228,7 @@ console.log(`Leash is set up in Flagsmith.
   Project       ${project.name} (#${project.id})
   Environment   ${environment.name} (client key ${environment.api_key})
   Flags         ${capabilityIds.length} cap_* flags, ${KILL_SWITCH_FLAG}, segment ${TRUSTED_SEGMENT}
+  Experiment    ${experimentUrl(flagsmith, autonomy.experiment.id)} (${autonomy.experiment.status})
+  Webhook       ${webhookNote}
   Created       ${created}
   Wrote         ${envFile}`);

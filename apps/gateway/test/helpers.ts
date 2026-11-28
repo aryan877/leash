@@ -8,7 +8,7 @@ import type {
 } from "@leash/core";
 import { LeashDb } from "@leash/db";
 import { LeashService } from "../src/service";
-import { FakeFlagsmith } from "./fake-flagsmith";
+import { FakeExperiments, FakeFlagsmith } from "./fake-flagsmith";
 
 export const agent: AgentRef = {
   id: "claude-code@aryans-mac",
@@ -57,6 +57,7 @@ export const shell = (command: string, wait = true): DecideRequest => ({
 
 export function setup(options: { timeoutMs?: number } = {}) {
   const fake = new FakeFlagsmith();
+  const experiments = new FakeExperiments();
   const db = new LeashDb(":memory:");
   let clock = Date.parse("2026-11-28T10:00:00.000Z");
   const service = new LeashService({
@@ -66,12 +67,14 @@ export function setup(options: { timeoutMs?: number } = {}) {
     classify: testClassify,
     now: () => new Date(clock),
     approvalTimeoutMs: options.timeoutMs ?? 2000,
+    experiments,
     log: () => {},
   });
   const events: LeashEvent[] = [];
   service.subscribe((event) => events.push(event));
   return {
     fake,
+    experiments,
     db,
     service,
     events,

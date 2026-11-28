@@ -102,12 +102,15 @@ describe("approvals", () => {
     expect(grants.map((g) => g.capability).sort()).toEqual(["network_egress", "secrets_read"]);
     expect(grants.every((g) => g.expiresAt === "2026-11-28T10:15:00.000Z")).toBe(true);
     expect(grants.map((g) => g.id)).toContain(decision.grantId as string);
+    // The command reads secrets and sends data out: Feature Health flags the injection shape.
     expect(events.map((e) => e.type)).toEqual([
       "approval",
       "approval",
       "grant",
       "grant",
       "decision",
+      "health",
+      "health",
     ]);
   });
 

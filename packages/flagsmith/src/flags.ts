@@ -15,12 +15,16 @@ export interface CapabilityFlag {
   /** What happens while it's off. */
   mode: "ask" | "deny";
   maxGrantMinutes: number;
+  /** Flagsmith's evaluation reason, e.g. "TARGETING_MATCH; segment=trusted-agents" or "STATIC". */
+  evaluation?: string;
 }
 
 export interface AgentFlags {
   killSwitch: boolean;
   /** The kill switch's remote value: why it was flipped, if anyone said. */
   killReason?: string;
+  /** Flagsmith's evaluation reason for the kill switch. */
+  killEvaluation?: string;
   caps: Record<CapabilityId, CapabilityFlag>;
 }
 
@@ -90,16 +94,53 @@ export function parseCapabilityValue(
  * a missing kill switch counts as off.
  */
 export function toAgentFlags(
-  read: (flag: string) => { enabled: boolean; value: unknown } | undefined,
+  read: (flag: string) => { enabled: boolean; value: unknown; reason?: string } | undefined,
 ): AgentFlags {
   const caps = {} as Record<CapabilityId, CapabilityFlag>;
   for (const id of capabilityIds) {
     const flag = read(flagFor(id));
-    caps[id] = { enabled: flag?.enabled ?? false, ...parseCapabilityValue(id, flag?.value) };
+    caps[id] = {
+      enabled: flag?.enabled ?? false,
+      ...parseCapabilityValue(id, flag?.value),
+      ...(flag?.reason && { evaluation: flag.reason }),
+    };
   }
   const kill = read(KILL_SWITCH_FLAG);
   const killReason = typeof kill?.value === "string" && kill.value.trim() ? kill.value : undefined;
-  return { killSwitch: kill?.enabled ?? false, ...(killReason && { killReason }), caps };
+  return {
+    killSwitch: kill?.enabled ?? false,
+    ...(killReason && { killReason }),
+    ...(kill?.reason && { killEvaluation: kill.reason }),
+    caps,
+  };
+}
+
+/** The arm one identity is in for a running Flagsmith experiment. */
+export interface ExperimentArm {
+  /** The flag value served, e.g. "ask" (control) or "auto". */
+  value: string;
+  /** Flagsmith's variant key; the control arm is always "control". */
+  variantKey: string;
+  experimentId: number;
+  experimentName: string;
+  /** Flagsmith's evaluation reason, e.g. "SPLIT; weight=50". */
+  reason?: string;
+}
+
+/** Flagsmith Experimentation through the SDK: exposures and conversion events. */
+export interface ExperimentProvider {
+  /**
+   * Evaluates `flag` for `identity` and records an exposure. Resolves null when the identity is not
+   * enrolled in a running experiment on that flag. Throws `FlagsUnavailableError`.
+   */
+  getExperimentArm(
+    flag: string,
+    identity: string,
+    traits?: Record<string, string | number>,
+  ): Promise<ExperimentArm | null>;
+  /** Buffers a conversion event for `identity`; sent on the next flush. */
+  trackEvent(event: string, identity: string): void;
+  flushEvents(): Promise<void>;
 }
 
 export interface LeashFlagsConfig {
@@ -109,24 +150,41 @@ export interface LeashFlagsConfig {
   environmentKey: string;
   /** Per request. Kept short so the gateway can fail closed quickly. */
   requestTimeoutSeconds?: number;
+  /** Batches SDK events (exposures, conversions) to Flagsmith's own events API. Default 2 s. */
+  eventsFlushIntervalMs?: number;
 }
 
 /**
  * Remote evaluation through the Flagsmith server SDK: every call asks Flagsmith, so a new
  * identity override or a flipped kill switch applies on the very next decision.
  */
-export class LeashFlags implements FlagsProvider {
+const unavailable = (identity: string, error: unknown) => {
+  const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+  return new FlagsUnavailableError(
+    `Flagsmith did not answer for ${identity}: ${cause instanceof Error ? cause.message : String(cause)}`,
+    { cause: error },
+  );
+};
+
+export class LeashFlags implements FlagsProvider, ExperimentProvider {
   private readonly client: Flagsmith;
 
   constructor(config: LeashFlagsConfig) {
+    const base = config.apiUrl.replace(/\/+$/, "");
     this.client = new Flagsmith({
       environmentKey: config.environmentKey,
-      apiUrl: `${config.apiUrl.replace(/\/+$/, "")}/api/v1/`,
+      apiUrl: `${base}/api/v1/`,
       requestTimeoutSeconds: config.requestTimeoutSeconds ?? 1.5,
       // One immediate retry covers a cold Flagsmith worker; a real outage still fails closed fast.
       retries: 1,
       requestRetryDelayMilliseconds: 0,
       enableLocalEvaluation: false,
+      // Self-hosted Flagsmith ingests SDK events itself (stored by its Postgres warehouse).
+      enableEvents: true,
+      eventProcessorConfig: {
+        eventsApiUrl: `${base}/api/`,
+        flushInterval: config.eventsFlushIntervalMs ?? 2000,
+      },
     });
   }
 
@@ -139,16 +197,48 @@ export class LeashFlags implements FlagsProvider {
     try {
       flags = await this.client.getIdentityFlags(agent.id, traits);
     } catch (error) {
-      const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
-      throw new FlagsUnavailableError(
-        `Flagsmith did not answer for ${agent.id}: ${cause instanceof Error ? cause.message : String(cause)}`,
-        { cause: error },
-      );
+      throw unavailable(agent.id, error);
     }
     return toAgentFlags((name) => {
       const flag = flags.flags[name];
-      return flag ? { enabled: flag.enabled, value: flag.value } : undefined;
+      return flag ? { enabled: flag.enabled, value: flag.value, reason: flag.reason } : undefined;
     });
+  }
+
+  async getExperimentArm(
+    flag: string,
+    identity: string,
+    traits?: Record<string, string | number>,
+  ): Promise<ExperimentArm | null> {
+    let result: Awaited<ReturnType<Flagsmith["getExperimentFlag"]>>;
+    try {
+      result = await this.client.getExperimentFlag(flag, identity, traits);
+    } catch (error) {
+      throw unavailable(identity, error);
+    }
+    if (!("experiment" in result) || !result.experiment?.inExperiment || !result.enabled) {
+      return null;
+    }
+    return {
+      value: String(result.value ?? ""),
+      variantKey: result.variant ?? "control",
+      experimentId: result.experiment.id,
+      experimentName: result.experiment.name,
+      ...(result.reason && { reason: result.reason }),
+    };
+  }
+
+  trackEvent(event: string, identity: string) {
+    this.client.trackEvent(event, { identifier: identity });
+  }
+
+  flushEvents() {
+    return this.client.flushEvents();
+  }
+
+  async close() {
+    await this.client.flushEvents().catch(() => undefined);
+    await this.client.close();
   }
 
   async ping(): Promise<boolean> {

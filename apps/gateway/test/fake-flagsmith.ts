@@ -9,11 +9,13 @@ import {
   type AgentFlags,
   type AgentIdentity,
   capabilityValue,
+  type ExperimentArm,
+  type ExperimentProvider,
   type FlagsProvider,
   FlagsUnavailableError,
   toAgentFlags,
 } from "@leash/flagsmith";
-import type { FlagsmithControl } from "../src/flagsmith";
+import type { AutonomyState, FlagsmithControl } from "../src/flagsmith";
 
 /**
  * In-memory Flagsmith: environment defaults, a trust segment, identity overrides and the kill
@@ -57,14 +59,25 @@ export class FakeFlagsmith implements FlagsProvider, FlagsmithControl {
     if (this.down) throw new FlagsUnavailableError("Flagsmith is down (fake)");
     return toAgentFlags((name) => {
       if (name === KILL_SWITCH_FLAG)
-        return { enabled: this.kill.on, value: this.kill.reason ?? "" };
+        return { enabled: this.kill.on, value: this.kill.reason ?? "", reason: "STATIC" };
       const base = this.defaults_.get(name);
       if (!base) return undefined;
-      const on =
-        this.overrides.get(agent.id)?.has(name) ||
-        this.segment.get(agent.id)?.has(name) ||
-        base.enabled;
-      return { enabled: Boolean(on), value: base.value };
+      // Same reasons real Flagsmith (v2.294) gives: override > segment > environment default.
+      if (this.overrides.get(agent.id)?.has(name)) {
+        return {
+          enabled: true,
+          value: base.value,
+          reason: "TARGETING_MATCH; segment=identity_overrides",
+        };
+      }
+      if (this.segment.get(agent.id)?.has(name)) {
+        return {
+          enabled: true,
+          value: base.value,
+          reason: "TARGETING_MATCH; segment=trusted-agents",
+        };
+      }
+      return { enabled: base.enabled, value: base.value, reason: "STATIC" };
     });
   }
 
@@ -105,9 +118,67 @@ export class FakeFlagsmith implements FlagsProvider, FlagsmithControl {
     );
   }
 
+  readonly healthReports: { feature: string; status: string; reason: string }[] = [];
+  autonomyState: AutonomyState | null = null;
+  readonly shipped: number[] = [];
+
+  async reportHealth(input: { feature: string; status: "healthy" | "unhealthy"; reason: string }) {
+    this.healthReports.push(input);
+  }
+
+  async unhealthyFeatures() {
+    return [];
+  }
+
+  async autonomy() {
+    return this.autonomyState;
+  }
+
+  async refreshAutonomy() {
+    return true;
+  }
+
+  async shipAutonomy(experimentId: number) {
+    this.shipped.push(experimentId);
+    if (this.autonomyState) this.autonomyState = { ...this.autonomyState, status: "completed" };
+  }
+
   urls = {
     features: () => "http://flagsmith.test/project/1/environment/env/features",
     feature: (id: number) =>
       `http://flagsmith.test/project/1/environment/env/features?feature=${id}`,
   };
+}
+
+/** Flagsmith Experimentation double: a fixed arm per session identity, events recorded. */
+export class FakeExperiments implements ExperimentProvider {
+  readonly arms = new Map<string, "ask" | "auto">();
+  defaultArm: "ask" | "auto" | null = "ask";
+  failing = false;
+  readonly exposures: string[] = [];
+  readonly events: { event: string; identity: string }[] = [];
+  flushes = 0;
+
+  async getExperimentArm(_flag: string, identity: string): Promise<ExperimentArm | null> {
+    if (this.failing) throw new FlagsUnavailableError("Flagsmith is down (fake)");
+    const value = this.arms.get(identity) ?? this.defaultArm;
+    if (!value) return null;
+    this.exposures.push(identity);
+    return {
+      value,
+      variantKey: value === "ask" ? "control" : "auto",
+      experimentId: 6,
+      experimentName: "Earned autonomy: prod_db_read",
+      reason:
+        value === "ask" ? "TARGETING_MATCH; segment=experiment-6-rollout" : "SPLIT; weight=50.0",
+    };
+  }
+
+  trackEvent(event: string, identity: string) {
+    this.events.push({ event, identity });
+  }
+
+  async flushEvents() {
+    this.flushes++;
+  }
 }

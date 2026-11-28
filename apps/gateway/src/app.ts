@@ -1,11 +1,13 @@
 import { timingSafeEqual } from "node:crypto";
 import { zValidator } from "@hono/zod-validator";
 import {
+  AgentRefSchema,
   ApprovalAnswerSchema,
   ApprovalStatusSchema,
   DecideRequestSchema,
   type LeashEvent,
 } from "@leash/core";
+import { parseFlagsmithWebhook, verifyFlagsmithSignature } from "@leash/flagsmith";
 import type { Server } from "bun";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { cors } from "hono/cors";
@@ -17,11 +19,19 @@ export interface AppOptions {
   token: string;
   consoleOrigins: string[];
   heartbeatMs?: number;
+  /** Secret Flagsmith signs environment webhooks with. Without it the webhook route is off. */
+  webhookSecret?: string;
+  /**
+   * Require the token on reads too (Authorization header, or `?token=` for EventSource). For a
+   * gateway reachable beyond loopback; the Flagsmith webhook stays open but signature-checked.
+   */
+  lockReads?: boolean;
 }
 
 type Env = { Bindings: { server?: Server<unknown> } };
 
 const KillRequestSchema = z.object({ on: z.boolean(), reason: z.string().max(500).optional() });
+const CompleteRequestSchema = z.object({ agent: AgentRefSchema.optional() });
 const ListQuery = z.object({ limit: z.coerce.number().int().positive().max(1000).optional() });
 const flag = z
   .enum(["1", "0", "true", "false"])
@@ -53,8 +63,12 @@ export function createApp(service: LeashService, options: AppOptions) {
   };
   /** Reads are open, but a wrong token is still rejected rather than ignored. */
   const acceptToken: MiddlewareHandler<Env> = async (c, next) => {
-    const header = c.req.header("authorization");
+    const query = c.req.query("token");
+    const header = c.req.header("authorization") ?? (query ? `Bearer ${query}` : undefined);
     if (header && !tokenOk(header)) return c.json({ error: "That LEASH_TOKEN is wrong." }, 401);
+    if (!header && options.lockReads) {
+      return c.json({ error: "Send Authorization: Bearer <LEASH_TOKEN> (or ?token=)." }, 401);
+    }
     await next();
   };
 
@@ -77,6 +91,33 @@ export function createApp(service: LeashService, options: AppOptions) {
   });
 
   app.get("/health", async (c) => c.json(await service.health()));
+
+  // Flagsmith calls this on every flag change; it can't send the bearer token, so the HMAC
+  // signature (X-Flagsmith-Signature) is the authentication.
+  app.post("/v1/flagsmith/webhook", async (c) => {
+    if (!options.webhookSecret) {
+      return c.json(
+        { error: "Set LEASH_WEBHOOK_SECRET (bootstrap does) to accept webhooks." },
+        503,
+      );
+    }
+    const body = await c.req.text();
+    if (
+      !verifyFlagsmithSignature(body, c.req.header("x-flagsmith-signature"), options.webhookSecret)
+    ) {
+      return c.json({ error: "Bad X-Flagsmith-Signature." }, 401);
+    }
+    let payload: unknown;
+    try {
+      payload = JSON.parse(body);
+    } catch {
+      return c.json({ error: "Body is not JSON." }, 400);
+    }
+    const change = parseFlagsmithWebhook(payload);
+    if (!change) return c.json({ ok: true, ignored: true });
+    service.onFlagsmithChange(change);
+    return c.json({ ok: true });
+  });
 
   app.post(
     "/v1/decide",
@@ -119,6 +160,26 @@ export function createApp(service: LeashService, options: AppOptions) {
   );
 
   app.get("/v1/agents", acceptToken, async (c) => c.json(await service.agents()));
+
+  app.post("/v1/sessions/:id/complete", requireToken, async (c) => {
+    // The body is optional: {"agent": …} registers a session Leash hasn't seen yet.
+    const text = await c.req.text();
+    let raw: unknown = {};
+    try {
+      raw = text.trim() ? JSON.parse(text) : {};
+    } catch {
+      return c.json({ error: "Body is not JSON." }, 400);
+    }
+    const parsed = CompleteRequestSchema.safeParse(raw);
+    if (!parsed.success) {
+      return c.json({ error: "Invalid request", issues: parsed.error.issues }, 400);
+    }
+    return c.json(await service.completeSession(c.req.param("id"), parsed.data.agent));
+  });
+
+  app.get("/v1/autonomy", acceptToken, async (c) => c.json(await service.autonomy()));
+
+  app.post("/v1/autonomy/ship", requireToken, async (c) => c.json(await service.shipAutonomy()));
 
   app.get("/v1/capabilities", acceptToken, async (c) => c.json(await service.capabilities()));
 
