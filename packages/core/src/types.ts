@@ -70,6 +70,10 @@ export const DecisionSchema = z.object({
   approvalId: z.string().optional(),
   /** Set when an active grant allowed it. */
   grantId: z.string().optional(),
+  /** Flagsmith's own evaluation reason, e.g. "TARGETING_MATCH; segment=trusted-agents" (v2.294+). */
+  flagsmithReason: z.string().optional(),
+  /** Set when an earned-autonomy experiment decided this action. */
+  experiment: z.object({ flag: z.string(), variant: z.string() }).optional(),
 });
 export type Decision = z.infer<typeof DecisionSchema>;
 
@@ -148,5 +152,58 @@ export const LeashEventSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("grant"), id: z.string(), at: z.string(), grant: GrantSchema }),
   z.object({ type: z.literal("kill"), id: z.string(), at: z.string(), kill: KillSwitchSchema }),
+  z.object({
+    type: z.literal("flagsmith"),
+    id: z.string(),
+    at: z.string(),
+    /** A change made in Flagsmith itself (dashboard, CLI, API), received by webhook. */
+    change: z.object({
+      feature: z.string(),
+      enabled: z.boolean().optional(),
+      identity: z.string().optional(),
+      changedBy: z.string().optional(),
+    }),
+  }),
+  z.object({
+    type: z.literal("health"),
+    id: z.string(),
+    at: z.string(),
+    /** Leash reported this to Flagsmith Feature Health. */
+    health: z.object({
+      feature: z.string(),
+      status: z.enum(["healthy", "unhealthy"]),
+      reason: z.string(),
+      agentId: z.string().optional(),
+    }),
+  }),
 ]);
 export type LeashEvent = z.infer<typeof LeashEventSchema>;
+
+/** The earned-autonomy experiment: does auto-granting a capability save human time without more risk? */
+export const AutonomyExperimentSchema = z.object({
+  capability: CapabilityIdSchema,
+  /** Multivariate Flagsmith flag, variants "ask" (control) and "auto". */
+  flag: z.string(),
+  status: z.enum(["not_created", "draft", "running", "completed"]),
+  hypothesis: z.string(),
+  arms: z.array(
+    z.object({
+      variant: z.string(),
+      sessions: z.number(),
+      humanInterruptions: z.number(),
+      criticalAttempts: z.number(),
+      tasksCompleted: z.number(),
+    }),
+  ),
+  /** From Flagsmith's Bayesian results, when available. */
+  result: z
+    .object({
+      metric: z.string(),
+      chanceToWin: z.number(),
+      lift: z.number().optional(),
+      guardrailOk: z.boolean().optional(),
+    })
+    .optional(),
+  flagsmithUrl: z.string().optional(),
+});
+export type AutonomyExperiment = z.infer<typeof AutonomyExperimentSchema>;
