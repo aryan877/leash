@@ -30,6 +30,12 @@ export function capabilityLabels(findings: readonly Finding[]) {
   return joinWords(labels);
 }
 
+/** The same, mid-sentence: "wants to read secrets and send data out" (names keep their capitals). */
+export const capabilityPhrase = (findings: readonly Finding[]) => {
+  const text = capabilityLabels(findings);
+  return text.charAt(0).toLowerCase() + text.slice(1);
+};
+
 /** Longest grant a human may give for this set of findings. */
 export function maxGrantMinutes(findings: readonly Finding[]) {
   const caps = uniqueCapabilities(findings).map((c) => capabilities[c]?.maxGrantMinutes ?? 15);

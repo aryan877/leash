@@ -12,7 +12,7 @@ import { cn, Kbd, Skeleton } from "@leash/ui";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
-import { agentName, capabilityLabels, describeAction } from "@/lib/format";
+import { agentName, capabilityPhrase, describeAction } from "@/lib/format";
 import { usePlatform } from "@/lib/platform";
 import { useLeash } from "@/lib/store";
 import { AgentTile } from "./agent";
@@ -242,7 +242,7 @@ function Row({
           <TimeLeft approval={a} className="h-5 px-1.5" />
         </span>
         <span className="block truncate text-13 text-fg-2">
-          wants to {capabilityLabels(a.findings).toLowerCase()}
+          wants to {capabilityPhrase(a.findings)}
         </span>
         <span className="block truncate font-mono text-12 text-fg-3">
           {describeAction(a.action).text}

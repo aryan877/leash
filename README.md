@@ -119,10 +119,10 @@ All six adapters plug into each agent's **official** pre-execution hook:
 
 | | |
 |---|---|
-| <img src="docs/images/live.png" alt="A session: live agent sidebar, timeline with an inline approval, and the Flagsmith inspector"> | <img src="docs/images/autonomy.png" alt="Earned-autonomy experiment: interruptions per 100 sessions, ask versus auto, with Flagsmith's chance to win"> |
-| **Sessions:** a live sidebar of agents, a timeline with approvals inline, and the Flagsmith inspector | **Autonomy:** Flagsmith Experimentation decides when agents have earned more freedom |
-| <img src="docs/images/policies.png" alt="Policies editor writing capability modes to Flagsmith"> | <img src="docs/images/members.png" alt="Members with roles and invitations"> |
-| **Policies:** every change saved to Flagsmith | **Members:** invites, roles and who can do what |
+| <img src="docs/images/session.png" alt="A session: live agent sidebar, a held request in the timeline, and the Flagsmith inspector showing what this agent may do"> | <img src="docs/images/experiment.png" alt="Earned-autonomy experiment: human interruptions per session, Ask 1.68 versus Auto 0.69, Flagsmith is over 99% sure Auto wins, guardrail holding"> |
+| **Sessions:** a live sidebar of agents, a timeline where each request reads as one story, and the Flagsmith inspector | **Experiment:** Flagsmith Experimentation decides when agents have earned more freedom |
+| <img src="docs/images/rules.png" alt="Rules: Allow, Ask or Block for each power, written to Flagsmith, with live grants as exceptions"> | <img src="docs/images/activity.png" alt="Activity: every risky attempt and how it ended, plus every grant, kill-switch flip and Flagsmith change"> |
+| **Rules:** Allow · Ask · Block per power, saved to Flagsmith | **Activity:** what agents tried and who decided |
 
 ## Quick start (local)
 

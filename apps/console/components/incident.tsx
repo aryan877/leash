@@ -8,7 +8,7 @@ import type { ComponentType, ReactNode } from "react";
 import type { Actor } from "@/lib/actors";
 import { useActors } from "@/lib/actors";
 import type { ConsoleEvent } from "@/lib/api";
-import { agentName, capabilityLabels, describeAction, evidenceOf } from "@/lib/format";
+import { agentName, capabilityPhrase, describeAction, evidenceOf } from "@/lib/format";
 import { usePlatform } from "@/lib/platform";
 import { AgentTile, toolLabel } from "./agent";
 import { TimeLeft } from "./approval-card";
@@ -209,7 +209,7 @@ export function IncidentRow({ incident: i, extra }: { incident: Incident; extra?
             >
               {toolLabel(i.agent)}
             </Link>{" "}
-            {verb[i.outcome]} {capabilityLabels(i.findings).toLowerCase()}
+            {verb[i.outcome]} {capabilityPhrase(i.findings)}
           </p>
           <OutcomePill incident={i} />
           <time
@@ -250,7 +250,7 @@ export function IncidentBlock({ incident: i }: { incident: Incident }) {
             <span className="text-fg-2">
               {verb[i.outcome].replace(/^./, (c) => c.toUpperCase())}
             </span>{" "}
-            {capabilityLabels(i.findings).toLowerCase()}
+            {capabilityPhrase(i.findings)}
             <span
               className={cn(
                 "ml-2 text-12",

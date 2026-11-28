@@ -31,7 +31,13 @@ import {
   type LeashApi,
   parseEvent,
 } from "./api";
-import { agentName, capabilityLabels, flagsmithChangeText, healthText } from "./format";
+import {
+  agentName,
+  capabilityLabels,
+  capabilityPhrase,
+  flagsmithChangeText,
+  healthText,
+} from "./format";
 
 export type StreamState = "connecting" | "live" | "offline";
 
@@ -429,7 +435,7 @@ export function LeashProvider({ org, children }: { org: string; children: ReactN
             ? {
                 tone: "success",
                 title: `Approved for ${updated.grantMinutes ?? a.minutes} min`,
-                description: `${who} can ${capabilityLabels(approval.findings).toLowerCase()} until it expires.`,
+                description: `${who} can ${capabilityPhrase(approval.findings)} until it expires.`,
               }
             : { tone: "default", title: "Denied", description: `${who} was told no.` },
         );

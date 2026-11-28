@@ -7,7 +7,7 @@ import { type ReactNode, useState } from "react";
 import { APPROVAL_TIMEOUT_MS } from "@/lib/config";
 import {
   agentName,
-  capabilityLabels,
+  capabilityPhrase,
   describeAction,
   evidenceOf,
   grantOptions,
@@ -148,7 +148,7 @@ export function ApprovalCard({
         <div>
           <h3 className={cn("text-balance font-semibold text-fg", inline ? "text-14" : "text-15")}>
             {inline ? "Wants to " : `${toolLabel(a.agent)} wants to `}
-            {capabilityLabels(a.findings).toLowerCase()}
+            {capabilityPhrase(a.findings)}
           </h3>
           <ul className="mt-1 flex flex-col gap-0.5">
             {a.findings.map((f) => (
