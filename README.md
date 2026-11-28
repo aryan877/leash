@@ -169,6 +169,15 @@ bun demo/run-scenarios.ts               # the 9-second wipe, a Railway volume de
 
 `demo/EVIDENCE.md` shows the Prisma command really emptying a throwaway copy of prod in 735 ms. Leash stops it before it runs.
 
+## Agent Skill: put out an agent fire with the Flagsmith CLI
+
+`skills/leash-incident` is an [Agent Skill](skills/leash-incident/SKILL.md) that takes a coding agent through a
+whole incident with the Flagsmith CLI: find the unhealthy `cap_*` flag, trace it to the agent identity, stop that
+one agent (an identity override of `leash_kill_switch`), revoke its grants and trust, verify with `flagsmith
+evaluate`, and write an incident note with the exact undo. It is read-only until a human says yes to each change,
+and `--jq` keeps the CLI output small: the recorded demo run used about 1,200 tokens of CLI output for the whole
+job ([DEMO.md](skills/leash-incident/DEMO.md)).
+
 ## Project layout
 
 ```
@@ -208,7 +217,8 @@ Postgres · Hono · Flagsmith v2.294 (self-hosted) · React Email · TypeScript 
 ## Built for Toggle Wars
 
 WeMakeDevs × Flagsmith, Nov 26–29 2026. Submitted to **Track 02 (AI Agents and Feature Flags)**, plus **Track 03**
-(Leash runs on self-hosted Flagsmith and ships a one-command bundled instance) and **Track 01** (the earned-autonomy experiment).
+(Leash runs on self-hosted Flagsmith and ships a one-command bundled instance), **Track 01** (the earned-autonomy
+experiment) and **Track 04** (the `leash-incident` Agent Skill).
 AI coding tools were used to build it (Claude Code), and every line was reviewed.
 
 ## License
