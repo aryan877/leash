@@ -9,6 +9,7 @@ import {
   PackageIcon,
   RocketIcon,
   ServerIcon,
+  ShieldAlertIcon,
   TrashIcon,
 } from "@leash/icons";
 
@@ -23,6 +24,7 @@ const icons: Record<CapabilityId, typeof DatabaseIcon> = {
   secrets_read: KeyIcon,
   network_egress: GlobeIcon,
   package_publish: PackageIcon,
+  leash_tamper: ShieldAlertIcon,
 };
 
 export function CapabilityIcon({

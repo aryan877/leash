@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { Approval, Decision, LeashEvent } from "@leash/core";
+import { type Approval, capabilityIds, type Decision, type LeashEvent } from "@leash/core";
 import { createApp } from "../src/app";
 import { singleTenant } from "../src/tenancy";
 import { setup, shell } from "./helpers";
@@ -186,7 +186,7 @@ describe("HTTP API", () => {
       capabilities: { id: string; mode: string; flagsmithUrl: string }[];
       flagsmithUrl: string;
     };
-    expect(caps.capabilities).toHaveLength(10);
+    expect(caps.capabilities).toHaveLength(capabilityIds.length);
     expect(caps.flagsmithUrl).toStartWith("http://flagsmith.test/");
     await post("/v1/decide", shell("cat .env", false));
     const agents = (await (await app.request("/v1/agents")).json()) as { agent: { id: string } }[];

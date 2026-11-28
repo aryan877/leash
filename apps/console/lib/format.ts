@@ -171,6 +171,7 @@ export const shortCapability: Record<CapabilityId, string> = {
   secrets_read: "secrets",
   network_egress: "send data out",
   package_publish: "publish",
+  leash_tamper: "own controls",
 };
 
 /** "claude-code@aryans-mac#ses_1" → the agent id. */

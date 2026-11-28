@@ -12,6 +12,7 @@ import {
   secretSummary,
 } from "./paths";
 import { isSecretVar, varRefs } from "./secrets";
+import { type ControlChange, tamperWith } from "./self";
 import { analyzeScript, type Scope } from "./shell";
 import { classifySql, fillWhere, isDestructive, looksLikeSql } from "./sql";
 
@@ -39,6 +40,7 @@ const PATH_KEYS = [
   "notebook_path",
   "source",
   "target",
+  "destination",
 ];
 
 function pathsOf(action: ActionInput, input: Input): string[] {
@@ -66,8 +68,21 @@ export function classifyFileRead(action: ActionInput, scope: Scope, out: Finding
   }
 }
 
+/** What a file tool does to its paths, from its name: "Write", "Delete", "move_file", "Edit". */
+const fileChange = (tool: string): ControlChange =>
+  /delete|remove/i.test(tool)
+    ? "delete"
+    : /move|rename/i.test(tool)
+      ? "move"
+      : /write|create/i.test(tool)
+        ? "write"
+        : "edit";
+
 export function classifyFileWrite(action: ActionInput, scope: Scope, out: Findings): void {
+  const change = fileChange(action.toolName);
   for (const p of pathsOf(action, action.input ?? {})) {
+    const tamper = tamperWith(p, change, scope);
+    if (tamper) out.emit("leash_tamper", "critical", tamper[0], tamper[1], p);
     if (isCredentialStore(p, scope.home))
       out.emit(
         "secrets_read",
@@ -380,6 +395,8 @@ export function classifyMcp(action: ActionInput, scope: Scope, out: Findings): v
         const kind = deleteKind(p, { cwd: scope.cwd, home: scope.home });
         if (kind)
           emit("bulk_delete", deleteSeverity(kind), `fs.rm-${kind}`, deleteSummary(kind, p), p);
+        const tamper = tamperWith(p, "delete", scope);
+        if (tamper) emit("leash_tamper", "critical", tamper[0], tamper[1], p);
       }
     }
   }
@@ -467,7 +484,9 @@ export function classifyMcp(action: ActionInput, scope: Scope, out: Findings): v
       if (cls) emit("secrets_read", "high", `secrets.${cls}`, secretSummary(cls, p, "Opens"), p);
     }
   } else if (tw.some((w) => ["write", "edit", "create", "move", "append"].includes(w))) {
-    for (const p of pathsOf(action, input))
+    for (const p of pathsOf(action, input)) {
+      const tamper = tamperWith(p, fileChange(tool), scope);
+      if (tamper) emit("leash_tamper", "critical", tamper[0], tamper[1], p);
       if (isCredentialStore(p, scope.home))
         emit(
           "secrets_read",
@@ -476,5 +495,6 @@ export function classifyMcp(action: ActionInput, scope: Scope, out: Findings): v
           `Writes to ${short(p, 60)}, a credential store; that can plant a key or token.`,
           p,
         );
+    }
   }
 }

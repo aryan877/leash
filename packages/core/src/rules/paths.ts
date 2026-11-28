@@ -8,7 +8,7 @@ export function homeOf(cwd: string | undefined): string | undefined {
 }
 
 /** Rewrites `$HOME/x`, `${HOME}/x` and `<home>/x` as `~/x`. */
-function tildify(path: string, home?: string): string {
+export function tildify(path: string, home?: string): string {
   let s = path.trim().replace(/^\$\{?HOME\}?(?=\/|$)/, "~");
   if (home && (s === home || s.startsWith(`${home}/`))) s = `~${s.slice(home.length)}`;
   return s;
@@ -283,7 +283,7 @@ const prefixOf = (parts: readonly string[], pre: readonly string[]): boolean =>
   pre.length <= parts.length && pre.every((p, i) => parts[i]?.toLowerCase() === p.toLowerCase());
 
 /** Normalises `a/./b/../c` into parts; `escapes` counts `..` that climb above the start. */
-function resolveParts(path: string): { parts: string[]; escapes: number } {
+export function resolveParts(path: string): { parts: string[]; escapes: number } {
   const parts: string[] = [];
   let escapes = 0;
   for (const seg of path.split("/")) {

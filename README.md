@@ -72,7 +72,7 @@ with no central control, no temporary access, no "stop everyone" and no record o
 |---|---|
 | **Feature flags** | `cap_prod_db_write`, `cap_infra_destroy`, `cap_secrets_read`… one switch per dangerous power, off by default |
 | **Remote config** | each switch carries its rule: `{"mode": "ask" \| "deny", "maxGrantMinutes": 15}` |
-| **Identities + traits** | every agent is an identity (`claude-code@aryans-macbook`) with `tool`, `owner`, `repo` and `trust` traits |
+| **Identities + traits** | every agent is an identity (`claude-code@aryans-macbook`) with `tool`, `owner`, `repo` and `trust` traits; client-side traits are off, so an agent can't raise its own `trust` |
 | **Segments** | `trusted-agents` (trust ≥ 2) get standing permissions |
 | **Identity overrides** | "Approve for 10 min" turns a power on for exactly one agent, and Leash removes the override at expiry |
 | **Kill switch flag** | `leash_kill_switch` refuses every risky action from every agent |
@@ -84,7 +84,7 @@ with no central control, no temporary access, no "stop everyone" and no record o
 
 When a team connects its Flagsmith, Leash provisions all of this itself and shows a live checklist:
 
-<img src="docs/images/connect-flagsmith.png" width="900" alt="Connect Flagsmith: a 12-step checklist creating the project, environment, capability flags, kill switch, segment, experiment, metrics, Feature Health provider and signed webhook">
+<img src="docs/images/connect-flagsmith.png" width="900" alt="Connect Flagsmith: a 13-step checklist creating the project, environment (client traits off), capability flags, kill switch, segment, experiment, metrics, Feature Health provider and signed webhook">
 
 ## Works with the agents you already use
 
@@ -176,7 +176,7 @@ apps/
   console/     Next.js 16 web platform: auth, orgs, onboarding, Inbox, Activity, Rules, Experiment
   gateway/     Hono on Bun: the agent API (/v1/decide) and the org-scoped admin API
 packages/
-  core/        contracts (zod), capability catalogue, classify(): about 100 rules, 396 tests
+  core/        contracts (zod), capability catalogue, classify(): about 100 rules, 456 tests
   hooks/       the `leash` CLI and adapters for 6 agents
   flagsmith/   Admin API + SDK wrapper + per-org provisioning (provisionOrg)
   database/    Drizzle + Postgres: Better Auth tables + Leash tables, migrations
@@ -199,6 +199,9 @@ Postgres · Hono · Flagsmith v2.294 (self-hosted) · React Email · TypeScript 
 - **Rules, not judgement.** The classifier is deliberately deterministic. New kinds of disaster need new rules (a PR away).
 - **Fail-closed on critical findings,** and fall back to the agent's own prompt for high-severity ones when Leash is unreachable.
 - **Tokens can't approve.** Approvals, grants, rules and turning the kill switch off need a signed-in person with the right role.
+  A kill-switch reason sent with an agent token reaches other agents as one quoted line, marked as given by an agent.
+- **Agents can't unhook themselves.** Editing, moving or deleting an agent's hook settings, `.leash/config.json` or
+  `~/.leash/bin/leash`, or running `leash uninstall`, is `leash_tamper`: a critical power set to Block.
 - Some Flagsmith features (change requests, scheduled changes, real-time SSE) need a paid plan, so Leash implements
   approvals and expiry itself on top of identity overrides.
 

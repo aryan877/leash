@@ -58,9 +58,10 @@ infra/compose.yml Postgres 16 (:5462) + Mailpit (SMTP :1025, UI :8025) for local
 ## Onboarding flow (what a new team sees)
 1. Sign up, then create an organisation (name and slug).
 2. **Connect Flagsmith:** paste the API URL and an organisation API key, or click "Use the bundled
-   local Flagsmith" in dev. Leash creates the project "Leash", the environment "Agents", the `cap_*`
-   flags, the kill switch, the `trusted-agents` segment, the earned-autonomy flag, experiment and
-   metrics, the health provider and the webhook. Each step shows a live checklist.
+   local Flagsmith" in dev. Leash creates the project "Leash", the environment "Agents" (client traits
+   off, so an agent can't set its own `trust`), the `cap_*` flags, the kill switch, the
+   `trusted-agents` segment, the earned-autonomy flag, experiment and metrics, the health provider
+   and the webhook. Each step shows a live checklist.
 3. **Install on your agents:** create an agent token and copy a one-liner
    (`curl -fsSL <console>/install.sh | sh -s -- --token lsh_… --agent claude-code`) for Claude Code,
    Cursor, Codex, Gemini CLI, Copilot CLI and OpenCode. The console serves the installer and the

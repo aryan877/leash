@@ -39,7 +39,11 @@ export function permits(caller: Caller, need: Permission): boolean {
 }
 
 export const actorOf = (caller: Caller): Actor =>
-  caller.kind === "user" ? { userId: caller.userId } : {};
+  caller.kind === "user"
+    ? { userId: caller.userId }
+    : caller.kind === "agent"
+      ? { tokenId: caller.tokenId }
+      : {};
 
 export type AuthResult = Caller | null | { status: 401 | 403; error: string };
 

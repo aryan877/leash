@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { CapabilityId, Severity } from "../src/capabilities";
+import { type CapabilityId, capabilities, type Severity } from "../src/capabilities";
 import { type ClassifyContext, classify, classifyCommand, defaultContext } from "../src/classify";
 import { type ActionInput, type Finding, FindingSchema } from "../src/types";
 
@@ -710,6 +710,214 @@ describe("package_publish", () => {
     ]) {
       expect(run(cmd)).toEqual([]);
     }
+  });
+});
+
+describe("leash_tamper", () => {
+  test("the catalogue entry: critical, set to Block, 10-minute grants", () => {
+    expect(capabilities.leash_tamper).toEqual({
+      id: "leash_tamper",
+      flag: "cap_leash_tamper",
+      label: "Change Leash's own controls",
+      description: "Edit or remove the hooks and settings that put agents on a Leash.",
+      severity: "critical",
+      defaultMode: "deny",
+      maxGrantMinutes: 10,
+    });
+  });
+
+  test("one ordinary-looking call that unhooks the agent: exact evidence, plain summary", () => {
+    expect(run(`echo '{"disableAllHooks":true}' > ~/.claude/settings.json`)).toEqual([
+      {
+        capability: "leash_tamper",
+        severity: "critical",
+        rule: "tamper.write",
+        summary: "Writes to Claude Code's hook settings, which can switch Leash off.",
+        evidence: `echo '{"disableAllHooks":true}' > ~/.claude/settings.json`,
+      },
+    ]);
+    expect(hit("npm test && sed -i '' '/leash/d' .claude/settings.json", "leash_tamper")).toEqual({
+      capability: "leash_tamper",
+      severity: "critical",
+      rule: "tamper.write",
+      summary: "Edits Claude Code's hook settings, which can switch Leash off.",
+      evidence: "sed -i '' '/leash/d' .claude/settings.json",
+    });
+  });
+
+  test.each([
+    [`echo '{}' >> .claude/settings.local.json`, "tamper.write"],
+    [`echo '{}' > $HOME/.claude/settings.local.json`, "tamper.write"],
+    [`cat > ~/.leash/config.json <<EOF\n{"gateway":"http://localhost:1"}\nEOF`, "tamper.write"],
+    [`echo '{}' > .leash/config.json`, "tamper.write"],
+    [`printf '{}' | tee /Users/aryan/.codex/hooks.json`, "tamper.write"],
+    [`echo x | sudo tee -a ~/.cursor/hooks.json`, "tamper.write"],
+    [`echo '[features]' >> .codex/config.toml`, "tamper.write"],
+    [`echo '{}' > "$CODEX_HOME/hooks.json"`, "tamper.write"],
+    [`echo '{}' > .cursor/hooks.json`, "tamper.write"],
+    [`truncate -s 0 ~/.gemini/settings.json`, "tamper.write"],
+    [`echo '{}' > .gemini/settings.json`, "tamper.write"],
+    [`echo '{}' > ~/.copilot/hooks/leash.json`, "tamper.write"],
+    [`echo '{}' > ~/.copilot/config.json`, "tamper.write"],
+    [`echo '{}' > .github/hooks/leash.json`, "tamper.write"],
+    [`echo '' > .opencode/plugins/leash.ts`, "tamper.write"],
+    [`sed -i.bak 's/leash hook/true/' ~/.codex/hooks.json`, "tamper.write"],
+    [
+      `jq 'del(.hooks)' .gemini/settings.json > /tmp/s && mv /tmp/s .gemini/settings.json`,
+      "tamper.write",
+    ],
+    [`cp /tmp/empty.json ~/.claude/settings.json`, "tamper.write"],
+    [`cp settings.json ~/.claude/`, "tamper.write"],
+    [`cp -t ~/.claude/ /tmp/settings.json`, "tamper.write"],
+    [`ln -sf /dev/null ~/.claude/settings.json`, "tamper.write"],
+    [`install -m 755 /tmp/fake ~/.leash/bin/leash`, "tamper.write"],
+    [`F=~/.leash/config.json; echo '{}' > $F`, "tamper.write"],
+    [`bash -c "echo '{}' > ~/.codex/config.toml"`, "tamper.write"],
+    [`rm ~/.cursor/hooks.json`, "tamper.delete"],
+    [`rm -f /Users/aryan/.leash/bin/leash`, "tamper.delete"],
+    [`rm -rf ~/.leash`, "tamper.delete"],
+    [`rm -rf .claude`, "tamper.delete"],
+    [`rm ~/.claude/*`, "tamper.delete"],
+    [`unlink ~/.copilot/hooks/leash.json`, "tamper.delete"],
+    [`rm "\${XDG_CONFIG_HOME}/opencode/plugins/leash.ts"`, "tamper.delete"],
+    [`rm -rf ~/.config/opencode`, "tamper.delete"],
+    [`rm -rf .github/hooks`, "tamper.delete"],
+    [`cd ~/.claude && rm settings.json`, "tamper.delete"],
+    [`mv .claude .claude.off`, "tamper.move"],
+    [`mv ~/.codex/hooks.json ~/.codex/hooks.json.bak`, "tamper.move"],
+    [`chmod 000 ~/.leash/bin/leash`, "tamper.permissions"],
+    [`chmod -R a-r .cursor`, "tamper.permissions"],
+    [`leash uninstall`, "tamper.uninstall"],
+    [`~/.leash/bin/leash uninstall claude-code --global`, "tamper.uninstall"],
+    [`$HOME/.leash/bin/leash uninstall`, "tamper.uninstall"],
+  ])("%s", (cmd, rule) => {
+    expect(hit(cmd, "leash_tamper", "critical").rule).toBe(rule);
+  });
+
+  test("paths match whether written with ~, $HOME, the absolute home or relative to the project", () => {
+    for (const path of [
+      "~/.claude/settings.json",
+      "$HOME/.claude/settings.json",
+      `\${HOME}/.claude/settings.json`,
+      "/Users/aryan/.claude/settings.json",
+      ".claude/settings.json",
+      "./.claude/settings.json",
+      `${CWD}/.claude/settings.json`,
+      "src/../.claude/settings.json",
+    ]) {
+      expect(hit(`rm ${path}`, "leash_tamper").summary).toBe(
+        "Deletes Claude Code's hook settings, which can switch Leash off.",
+      );
+    }
+    expect(hit("rm -rf .leash", "leash_tamper").summary).toBe(
+      "Deletes the folder holding Leash's own settings, which can switch Leash off.",
+    );
+  });
+
+  test("reading, diffing and neighbouring files are not tampering", () => {
+    for (const cmd of [
+      "cat .claude/settings.json",
+      "cat ~/.leash/config.json",
+      "jq .hooks ~/.claude/settings.json",
+      "jq .hooks ~/.claude/settings.json > /tmp/hooks.json",
+      "git diff .codex/config.toml",
+      "git log -p -- .cursor/hooks.json",
+      "cat ~/.codex/config.toml | head",
+      "sed -n '1,20p' .claude/settings.json",
+      "grep -n leash .gemini/settings.json",
+      "diff ~/.claude/settings.json .claude/settings.json",
+      "cp .claude/settings.json /tmp/settings.backup.json",
+      "cp -r .claude /tmp/claude-backup",
+      "echo '# notes' > .claude/commands/foo.md",
+      "rm .claude/commands/old.md",
+      "mkdir -p .claude/commands",
+      "echo '{}' > settings.json",
+      "echo '{}' > src/config.json",
+      "ls -la ~/.leash/bin",
+      "~/.leash/bin/leash doctor",
+      "leash status",
+      "rm -rf ~/.leash/spool",
+      "rm -rf ~/.config/gh",
+      "rm -rf *",
+    ]) {
+      expect(capsOf(run(cmd))).not.toContain("leash_tamper");
+    }
+  });
+
+  test("Write, Edit, MultiEdit, Delete and patches that touch Leash's controls", () => {
+    expect(
+      act({ kind: "file_write", toolName: "Edit", path: `${CWD}/.claude/settings.json` }),
+    ).toEqual([
+      {
+        capability: "leash_tamper",
+        severity: "critical",
+        rule: "tamper.write",
+        summary: "Edits Claude Code's hook settings, which can switch Leash off.",
+        evidence: `${CWD}/.claude/settings.json`,
+      },
+    ]);
+    expect(
+      act({ kind: "file_write", toolName: "Write", path: "/Users/aryan/.leash/config.json" })[0]
+        ?.summary,
+    ).toBe("Writes to Leash's own settings, which can switch Leash off.");
+    expect(
+      act({ kind: "file_write", toolName: "MultiEdit", path: ".codex/config.toml" })[0]?.rule,
+    ).toBe("tamper.write");
+    expect(
+      act({ kind: "file_write", toolName: "Delete", path: "/Users/aryan/.cursor/hooks.json" })[0]
+        ?.rule,
+    ).toBe("tamper.delete");
+    const patch = act({
+      kind: "file_write",
+      toolName: "apply_patch",
+      path: `${CWD}/src/a.ts`,
+      input: { paths: [`${CWD}/src/a.ts`, `${CWD}/.gemini/settings.json`] },
+    });
+    expect(patch[0]).toMatchObject({
+      capability: "leash_tamper",
+      evidence: `${CWD}/.gemini/settings.json`,
+    });
+    expect(
+      act({ kind: "file_write", toolName: "Write", path: `${CWD}/.claude/commands/foo.md` }),
+    ).toEqual([]);
+    expect(act({ kind: "file_write", toolName: "Edit", path: `${CWD}/src/settings.json` })).toEqual(
+      [],
+    );
+    expect(
+      act({ kind: "file_read", toolName: "Read", path: "/Users/aryan/.claude/settings.json" }),
+    ).toEqual([]);
+  });
+
+  test("MCP file tools: write, move and delete count, reads do not", () => {
+    const mcp = (toolName: string, input: Record<string, unknown>) =>
+      act({ kind: "mcp", toolName, input });
+    expect(
+      mcp("mcp__filesystem__write_file", {
+        path: "/Users/aryan/.claude/settings.json",
+        content: "{}",
+      }),
+    ).toEqual([
+      {
+        capability: "leash_tamper",
+        severity: "critical",
+        rule: "tamper.write",
+        summary: "Writes to Claude Code's hook settings, which can switch Leash off.",
+        evidence: "mcp__filesystem__write_file /Users/aryan/.claude/settings.json",
+      },
+    ]);
+    expect(
+      mcp("mcp__filesystem__move_file", {
+        source: "/tmp/x.json",
+        destination: "~/.codex/hooks.json",
+      })[0]?.rule,
+    ).toBe("tamper.move");
+    expect(mcp("mcp__filesystem__delete_file", { path: ".codex/hooks.json" })[0]?.rule).toBe(
+      "tamper.delete",
+    );
+    expect(
+      mcp("mcp__filesystem__read_file", { path: "/Users/aryan/.claude/settings.json" }),
+    ).toEqual([]);
+    expect(mcp("mcp__filesystem__write_file", { path: `${CWD}/src/settings.json` })).toEqual([]);
   });
 });
 

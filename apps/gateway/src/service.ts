@@ -54,6 +54,8 @@ export class LeashError extends Error {
 export interface Actor {
   userId?: string;
   name?: string;
+  /** Set when an agent token acted; the only such action is turning the kill switch on. */
+  tokenId?: string;
 }
 
 /** One organisation's Flagsmith: evaluation, admin writes, and Experimentation. */
@@ -829,9 +831,13 @@ export class LeashService {
   }
 
   async setKill(on: boolean, reason?: string, actor: Actor = {}): Promise<KillSwitch> {
+    // Every agent reads this reason when it is refused: one short line, quoted when an agent wrote
+    // it so it can't pass for an instruction.
+    const line = reason?.replace(/\s+/g, " ").trim().slice(0, 140).trim() || undefined;
+    const why = line && actor.tokenId ? `reason given by an agent: ${JSON.stringify(line)}` : line;
     let kill: KillSwitch;
     try {
-      kill = await this.control.setKill(on, reason);
+      kill = await this.control.setKill(on, why);
     } catch (error) {
       throw new LeashError(502, `Could not flip the kill switch in Flagsmith: ${String(error)}`);
     }

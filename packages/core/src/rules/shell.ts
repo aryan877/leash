@@ -10,6 +10,7 @@ import { publishRules } from "./publish";
 import type { RuleCtx, Session, ShellRule, SubInfo } from "./rule";
 import { SUB_PREFIX, scanScript } from "./scan";
 import { secretRules } from "./secrets";
+import { selfRules } from "./self";
 
 const MAX_DEPTH = 8;
 
@@ -21,6 +22,7 @@ const RULES: ShellRule[] = [
   ...secretRules,
   ...networkRules,
   ...publishRules,
+  ...selfRules,
 ];
 
 /** Output worth smuggling out: file contents, encodings, environment and identity. */

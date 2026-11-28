@@ -14,6 +14,7 @@ export const capabilityIds = [
   "secrets_read",
   "network_egress",
   "package_publish",
+  "leash_tamper",
 ] as const;
 
 export type CapabilityId = (typeof capabilityIds)[number];
@@ -131,6 +132,14 @@ export const capabilities: Record<CapabilityId, CapabilityInfo> = {
     "high",
     "ask",
     30,
+  ),
+  leash_tamper: info(
+    "leash_tamper",
+    "Change Leash's own controls",
+    "Edit or remove the hooks and settings that put agents on a Leash.",
+    "critical",
+    "deny",
+    10,
   ),
 };
 

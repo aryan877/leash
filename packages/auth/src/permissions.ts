@@ -57,8 +57,7 @@ export const roleLabels: Record<Role, { label: string; description: string }> = 
   owner: { label: "Owner", description: "Everything, including deleting the organisation." },
   admin: {
     label: "Admin",
-    description:
-      "Everything except deleting the organisation: members, tokens, Flagsmith, rules.",
+    description: "Everything except deleting the organisation: members, tokens, Flagsmith, rules.",
   },
   approver: {
     label: "Approver",

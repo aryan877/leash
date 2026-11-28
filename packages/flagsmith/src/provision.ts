@@ -63,9 +63,9 @@ const results = <T>(data: T[] | { results: T[] }) => (Array.isArray(data) ? data
 
 /**
  * Makes one Flagsmith organisation ready for Leash, with nothing but its org API key: project
- * "Leash", environment "Agents", a server-side key, the cap_* flags, the kill switch, the
- * trusted-agents segment (no standing permissions: shipping the experiment adds them), the
- * earned-autonomy experiment (started), the Feature Health provider and the signed webhook.
+ * "Leash", environment "Agents" (client traits off), a server-side key, the cap_* flags, the kill
+ * switch, the trusted-agents segment (no standing permissions: shipping the experiment adds them),
+ * the earned-autonomy experiment (started), the Feature Health provider and the signed webhook.
  * Idempotent: everything is looked up first, and flags a human has tuned are left alone.
  */
 export async function provisionOrg(input: ProvisionInput): Promise<Provisioned> {
@@ -123,19 +123,30 @@ export async function provisionOrg(input: ProvisionInput): Promise<Provisioned> 
     `#${projectRef.id}${existingProject ? "" : ", created"}`,
   );
 
+  type Environment = { id: number; name: string; api_key: string; allow_client_traits?: boolean };
   const environments = results(
-    await call<{ id: number; name: string; api_key: string }[]>(
-      "GET",
-      `/environments/?project=${projectRef.id}`,
-    ),
+    await call<Environment[]>("GET", `/environments/?project=${projectRef.id}`),
   );
   const environment =
     environments.find((e) => e.name === ENVIRONMENT_NAME) ??
-    (await call<{ id: number; name: string; api_key: string }>("POST", "/environments/", {
+    (await call<Environment>("POST", "/environments/", {
       name: ENVIRONMENT_NAME,
       project: projectRef.id,
     }));
   step("environment", `Environment "${ENVIRONMENT_NAME}"`, "done", environment.api_key);
+
+  // A client-side key isn't secret: with client traits on, an agent holding it could set its own
+  // `trust` and join trusted-agents. Only the gateway's server-side key sets traits.
+  const lockTraits = environment.allow_client_traits !== false;
+  if (lockTraits) {
+    await call("PATCH", `/environments/${environment.api_key}/`, { allow_client_traits: false });
+  }
+  step(
+    "client_traits",
+    "Agents can't set their own traits",
+    "done",
+    lockTraits ? "client traits turned off" : "client traits already off",
+  );
 
   const keys = results(
     await call<{ key: string; name: string; active: boolean }[]>(
