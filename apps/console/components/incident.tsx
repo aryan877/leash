@@ -139,7 +139,12 @@ export function OutcomePill({ incident: i }: { incident: Incident }) {
 /** What happened after the agent tried, in one plain sentence. */
 function Resolution({ incident: i, actor }: { incident: Incident; actor: Actor | null }) {
   const who = actor ? (
-    <Person name={actor.name} image={actor.image} size="xs" />
+    <Person
+      name={actor.name}
+      image={actor.image}
+      size="xs"
+      className="mr-1 inline-flex align-[-3px]"
+    />
   ) : (
     <span className="text-fg-2">Someone</span>
   );
@@ -148,18 +153,14 @@ function Resolution({ incident: i, actor }: { incident: Incident; actor: Actor |
       return <>Waiting for a teammate to approve or deny.</>;
     case "approved":
       return (
-        <span className="inline-flex flex-wrap items-center gap-1.5">
+        <span>
           {who} approved it
           {i.approval?.grantMinutes ? ` for ${i.approval.grantMinutes} min` : ""}; the agent went
           ahead.
         </span>
       );
     case "denied":
-      return (
-        <span className="inline-flex flex-wrap items-center gap-1.5">
-          {who} denied it; the agent was told why.
-        </span>
-      );
+      return <span>{who} denied it; the agent was told why.</span>;
     case "expired":
       return <>Nobody answered in time, so Leash refused it.</>;
     case "blocked":

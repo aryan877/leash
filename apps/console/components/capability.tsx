@@ -1,15 +1,5 @@
-import { type CapabilityId, capabilities } from "@leash/core";
 import { ArrowUpRightIcon } from "@leash/icons";
-import { cn, Tag } from "@leash/ui";
-
-export function CapabilityChip({ id, className }: { id: CapabilityId; className?: string }) {
-  const c = capabilities[id];
-  return (
-    <Tag title={c ? `${c.label} (${c.severity})` : id} className={className}>
-      {id}
-    </Tag>
-  );
-}
+import { cn } from "@leash/ui";
 
 export function SeverityBadge({ severity }: { severity: "high" | "critical" }) {
   return (

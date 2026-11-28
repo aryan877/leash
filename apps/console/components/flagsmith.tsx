@@ -1,5 +1,5 @@
 import { type Decision, KILL_SWITCH_FLAG, type LeashEvent } from "@leash/core";
-import { FlagIcon, FlaskIcon, HeartPulseIcon, type IconProps, PowerIcon } from "@leash/icons";
+import { FlagIcon, HeartPulseIcon, type IconProps, PowerIcon } from "@leash/icons";
 import { cn } from "@leash/ui";
 import type { ComponentType } from "react";
 import { flagsmithChangeText, flagsmithReasonText, healthText } from "@/lib/format";
@@ -31,30 +31,6 @@ export function FlagsmithReasonChip({
       <span className="truncate">
         <span className="text-gray-800">Flagsmith:</span> {text}
       </span>
-    </span>
-  );
-}
-
-/** The earned-autonomy arm that decided this action. */
-export function ExperimentChip({
-  experiment,
-  className,
-}: {
-  experiment: NonNullable<Decision["experiment"]>;
-  className?: string;
-}) {
-  const auto = experiment.variant === "auto";
-  return (
-    <span
-      title={`Experiment ${experiment.flag}, variant ${experiment.variant}`}
-      className={cn(
-        "inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-sm px-1.5 font-medium text-11",
-        auto ? "bg-blue-200 text-blue-900" : "bg-gray-alpha-200 text-gray-1000",
-        className,
-      )}
-    >
-      <FlaskIcon className="size-3" aria-hidden />
-      {experiment.variant} arm
     </span>
   );
 }

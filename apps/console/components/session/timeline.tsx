@@ -270,12 +270,13 @@ function Item({
           <p className="flex min-w-0 items-center gap-1.5 text-13 text-fg-2">
             {who ? <Person name={who.name} image={who.image} size="xs" /> : null}
             <span className="truncate">
+              {g.revokedAt ? "revoked " : ended ? "" : "turned "}
               <code className="font-mono text-mono text-fg">{flagFor(g.capability)}</code>{" "}
               {g.revokedAt
-                ? "revoked"
+                ? "for this agent"
                 : ended
-                  ? "expired; the override is gone"
-                  : `on until ${formatClock(g.expiresAt, false)}`}
+                  ? "expired: Leash removed the Flagsmith override"
+                  : `on for this agent until ${formatClock(g.expiresAt, false)} (Flagsmith identity override)`}
             </span>
           </p>
         </Row>
