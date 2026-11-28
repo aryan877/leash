@@ -122,8 +122,9 @@ Risky calls wait for a human up to LEASH_APPROVAL_TIMEOUT_SECONDS; each agent's 
 is set 30 s longer. Agents without an "ask" (Codex, Gemini, Cursor reads/writes, OpenCode) get
 allow or deny once the human answers in the console.
 Config: env (LEASH_GATEWAY_URL, LEASH_TOKEN, LEASH_APP_URL, LEASH_APPROVAL_TIMEOUT_SECONDS,
-LEASH_AGENT_ID), then the project's .leash/config.json, then ~/.leash/config.json (written by the
-installer), then, running from source only, .env.local (the project's, then the leash repo's).
+LEASH_AGENT_ID), then the project's .leash/config.json (never the gateway, token or agent id),
+then ~/.leash/config.json (written by the installer), then, running from source only, .env.local
+(the project's, then the leash repo's).
 Session timeline: ordinary calls Leash allows locally, plus session start/end, are spooled to
 ~/.leash/spool and sent to the gateway in the background (the agent never waits). Prompts are sent
 only if you install with --capture-prompts (up to 2,000 chars each). LEASH_ACTIVITY=off stops it all.`;

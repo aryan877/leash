@@ -209,7 +209,8 @@ esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 chmod 600 "$cfg.tmp"
 if [ -f "$cfg" ] && cmp -s "$cfg.tmp" "$cfg"; then
   rm -f "$cfg.tmp"
-  ok "config $cfg is current"
+  chmod 600 "$cfg"
+  ok "config $cfg is current (mode 600)"
 else
   mv -f "$cfg.tmp" "$cfg"
   ok "config $ARROW $cfg (mode 600)"
@@ -229,10 +230,11 @@ fi
 printf '\n'
 "$bin" doctor "$@" || fail "leash doctor found a problem (above)."
 
-if [ "$1" = --project ]; then undo="$bin uninstall --project $project"; else undo="$bin uninstall"; fi
+# Quoted, so the commands still copy-paste when HOME or the project path has spaces.
+if [ "$1" = --project ]; then undo="\"$bin\" uninstall --project \"$project\""; else undo="\"$bin\" uninstall"; fi
 printf '\n%sLeash is on.%s Risky agent actions now ask your Flagsmith first; approvals appear at %s\n' "$B" "$N" "$LEASH_APP_URL"
 say "undo:        $undo   (removes only Leash's hook entries)"
-say "remove all:  $undo && rm -rf $dir"
+say "remove all:  $undo && rm -rf \"$dir\""
 case ":$PATH:" in
   *":$dir/bin:"*) ;;
   *) say "optional:    export PATH=\"$dir/bin:\$PATH\"   to type leash doctor, leash whoami, leash status" ;;

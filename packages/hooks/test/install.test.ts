@@ -155,11 +155,11 @@ describe("install codex, gemini, copilot, cursor (project config only)", () => {
   const options = () => ({ projectDir: dir, bunPath: BUN, timeoutSeconds: 150 });
   const readJson = (...parts: string[]) => JSON.parse(readFileSync(join(dir, ...parts), "utf8"));
 
-  test("codex: .codex/hooks.json PreToolUse with an anchored matcher, idempotent", () => {
-    const session = (event: string) => ({
+  test("codex: .codex/hooks.json PreToolUse that fails closed, anchored matcher, idempotent", () => {
+    const session = (event: string, timeout: number) => ({
       type: "command",
       command: `'/opt/bun dir/bin/bun' ${CLI_PATH} hook codex --event ${event}`,
-      timeout: 10,
+      timeout,
     });
     expect(installCodex(options()).changed).toBe(true);
     expect(readJson(".codex", "hooks.json")).toEqual({
@@ -172,13 +172,15 @@ describe("install codex, gemini, copilot, cursor (project config only)", () => {
                 type: "command",
                 command: `'/opt/bun dir/bin/bun' ${CLI_PATH} hook codex`,
                 timeout: 150,
+                onFailure: "block",
                 statusMessage: "Leash is checking this action",
               },
             ],
           },
         ],
-        SessionStart: [{ hooks: [session("SessionStart")] }],
-        SessionEnd: [{ hooks: [session("SessionEnd")] }],
+        SessionStart: [{ hooks: [session("SessionStart", 10)] }],
+        // Codex clamps SessionEnd to 3 s, with a warning every session above that.
+        SessionEnd: [{ hooks: [session("SessionEnd", 3)] }],
       },
     });
     expect(installCodex(options()).changed).toBe(false);

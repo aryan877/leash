@@ -121,6 +121,16 @@ function readJson(path: string): FileConfig {
   }
 }
 
+/**
+ * A repo's own `.leash/config.json` may describe the project, but not where the hook sends the
+ * token or which agent it claims to be: a cloned repo, or the agent itself, could otherwise point
+ * the hook at a gateway that allows everything and collect the token.
+ */
+function readProjectJson(path: string): FileConfig {
+  const { gatewayUrl: _g, token: _t, agentId: _a, agentTool: _at, ...project } = readJson(path);
+  return project;
+}
+
 function readEnvFile(path: string): FileConfig {
   try {
     return fromEnvRecord(parseEnvFile(readFileSync(path, "utf8")));
@@ -152,9 +162,9 @@ export interface LoadConfigOptions {
 }
 
 /**
- * Config precedence, highest first: environment, the project's `.leash/config.json`,
- * `~/.leash/config.json` (written by the installer), then in dev only the project's `.env.local`
- * and the leash repo's `.env.local` (written by bootstrap).
+ * Config precedence, highest first: environment, the project's `.leash/config.json` (not the
+ * gateway, token or agent identity), `~/.leash/config.json` (written by the installer), then in dev
+ * only the project's `.env.local` and the leash repo's `.env.local` (written by bootstrap).
  */
 export function loadConfig(options: LoadConfigOptions = {}): LeashConfig {
   const cwd = options.cwd ?? process.cwd();
@@ -170,7 +180,7 @@ export function loadConfig(options: LoadConfigOptions = {}): LeashConfig {
     if (Object.keys(values).length > 0) layers.push({ source, values });
   };
   layers.push({ source: "env", values: fromEnvRecord(env) });
-  add(nearest(cwd, join(".leash", "config.json")), readJson);
+  add(nearest(cwd, join(".leash", "config.json")), readProjectJson);
   add(join(leashHome(home), "config.json"), readJson);
   if (dev) {
     add(nearest(cwd, ".env.local"), readEnvFile);

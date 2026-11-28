@@ -5,7 +5,7 @@ import {
   type Decision,
   type Finding,
 } from "@leash/core";
-import type { GatewayClient } from "./gateway-client";
+import { type GatewayClient, GatewayError } from "./gateway-client";
 
 /**
  * What a hook should do with one tool call.
@@ -43,7 +43,13 @@ const capabilityList = (findings: Finding[]): string =>
   [...new Set(findings.map((f) => f.capability))].join(", ");
 
 /** The fail-closed rule from docs/ARCHITECTURE.md: critical → deny, high only → ask. */
-export function failClosed(findings: Finding[], cause: string, gatewayUrl: string): Verdict {
+export function failClosed(findings: Finding[], error: unknown, gatewayUrl: string): Verdict {
+  const cause = (error as Error)?.message ?? String(error);
+  // A revoked or unknown token isn't an outage; say which, so the user fixes the right thing.
+  const refused = error instanceof GatewayError && (error.status === 401 || error.status === 403);
+  const what = refused
+    ? `had its agent token refused by its gateway at ${gatewayUrl} (${cause})`
+    : `could not reach its gateway at ${gatewayUrl} (${cause})`;
   const critical = findings.filter((f) => f.severity === "critical");
   const why = findings.map((f) => `- ${findingLine(f)}`).join("\n");
   if (critical.length > 0) {
@@ -53,9 +59,9 @@ export function failClosed(findings: Finding[], cause: string, gatewayUrl: strin
       source: "fail-closed",
       error: cause,
       reason: [
-        `Leash blocked this: it could not reach its gateway at ${gatewayUrl} (${cause}), and the action needs ${capabilityList(critical)}, which is critical. Leash fails closed.`,
+        `Leash blocked this: it ${what}, and the action needs ${capabilityList(critical)}, which is critical. Leash fails closed.`,
         why,
-        "Do not retry it another way. Tell the user the Leash gateway is down and what you were trying to do.",
+        `Do not retry it another way. Tell the user ${refused ? "Leash's agent token was refused (leash doctor shows why)" : "the Leash gateway is down"} and what you were trying to do.`,
       ].join("\n"),
     };
   }
@@ -65,7 +71,7 @@ export function failClosed(findings: Finding[], cause: string, gatewayUrl: strin
     source: "fail-closed",
     error: cause,
     reason: [
-      `Leash could not reach its gateway at ${gatewayUrl} (${cause}). This needs ${capabilityList(findings)}:`,
+      `Leash ${what}. This needs ${capabilityList(findings)}:`,
       why,
       "Approve only if you expected it.",
     ].join("\n"),
@@ -146,6 +152,6 @@ export async function evaluate(action: ActionInput, options: EvaluateOptions): P
     );
     return fromDecision(decision, findings);
   } catch (error) {
-    return failClosed(findings, (error as Error)?.message ?? String(error), options.client.url);
+    return failClosed(findings, error, options.client.url);
   }
 }

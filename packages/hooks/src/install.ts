@@ -294,6 +294,8 @@ export function installCodex(o: InstallOptions): InstallResult {
     type: "command",
     command: hookCommand("codex", o.bunPath, o.cliPath),
     timeout: o.timeoutSeconds,
+    // Without it, a hook that times out, can't start or prints garbage lets the call run.
+    onFailure: "block",
     statusMessage: STATUS,
   };
   const r = editJson(target("codex", o), (s) =>
@@ -302,7 +304,12 @@ export function installCodex(o: InstallOptions): InstallResult {
       upsertGroup(s, "PreToolUse", { matcher: CODEX_MATCHER, hooks: [handler] }, isLeash("codex")),
       o,
       "group",
-      (event) => ({ type: "command", command: eventCommand("codex", o, event), timeout: 10 }),
+      // Codex caps SessionEnd at 3 s and warns about anything longer.
+      (event, kind) => ({
+        type: "command",
+        command: eventCommand("codex", o, event),
+        timeout: kind === "session_end" ? 3 : 10,
+      }),
     ),
   );
   return noted(

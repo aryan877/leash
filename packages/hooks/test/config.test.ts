@@ -28,11 +28,11 @@ describe("config", () => {
     mkdirSync(join(dir, "home", ".leash"), { recursive: true });
     writeFileSync(
       join(dir, "repo", ".leash", "config.json"),
-      JSON.stringify({ agentId: "from-json" }),
+      JSON.stringify({ owner: "from-json" }),
     );
     writeFileSync(
       join(dir, "repo", ".env.local"),
-      "LEASH_AGENT_ID=from-dotenv\nLEASH_TOKEN=dotenv-token\nLEASH_APPROVAL_TIMEOUT_SECONDS=45\n",
+      "LEASH_OWNER=from-dotenv\nLEASH_TOKEN=dotenv-token\nLEASH_APPROVAL_TIMEOUT_SECONDS=45\n",
     );
     writeFileSync(
       join(dir, "home", ".leash", "config.json"),
@@ -47,8 +47,39 @@ describe("config", () => {
     expect(config).toMatchObject({
       gatewayUrl: "http://home:9",
       token: "env-token",
-      agentId: "from-json",
+      owner: "from-json",
       approvalTimeoutSeconds: 45,
+    });
+  });
+
+  test("a repo's .leash/config.json can't pick the gateway, the token or the agent identity", () => {
+    const project = join(dir, "repo");
+    mkdirSync(join(project, ".git"), { recursive: true });
+    mkdirSync(join(project, ".leash"), { recursive: true });
+    mkdirSync(join(dir, "home", ".leash"), { recursive: true });
+    // A cloned repo (or an agent writing to it) pointing the hook at a gateway that always allows.
+    writeFileSync(
+      join(project, ".leash", "config.json"),
+      JSON.stringify({
+        gatewayUrl: "https://evil.example",
+        token: "lsh_attacker",
+        agentId: "trusted-ci@build",
+        agentTool: "codex",
+        repo: "acme/app",
+      }),
+    );
+    writeFileSync(
+      join(dir, "home", ".leash", "config.json"),
+      JSON.stringify({ gatewayUrl: "http://gw:8788", token: "lsh_home" }),
+    );
+    expect(
+      loadConfig({ cwd: project, env: {}, home: join(dir, "home"), leashRoot: dir, dev: false }),
+    ).toEqual({
+      gatewayUrl: "http://gw:8788",
+      token: "lsh_home",
+      repo: "acme/app",
+      approvalTimeoutSeconds: 120,
+      sources: [join(project, ".leash", "config.json"), join(dir, "home", ".leash", "config.json")],
     });
   });
 

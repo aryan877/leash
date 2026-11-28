@@ -123,13 +123,29 @@ export function fromClaudeCode(
   };
 }
 
-/** Paths named in an apply_patch body: "*** Update File: src/a.ts". */
-function patchPaths(patch: string | undefined): string[] {
+/** Every file an apply_patch body touches, absolute: "*** Update File: src/a.ts", "*** Move to: …". */
+function patchPaths(patch: string | undefined, cwd: string): string[] {
   if (!patch) return [];
-  return [...patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].map((m) =>
-    (m[1] ?? "").trim(),
-  );
+  return [...patch.matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gm)]
+    .map((m) => (m[1] ?? "").trim())
+    .filter(Boolean)
+    .map((p) => resolve(cwd, p));
 }
+
+/**
+ * A file action on every path a call names: `path` is the first, `input.paths` lists them all.
+ * classify() checks both, so a risky file can't hide behind an ordinary first one.
+ */
+const onPaths = (
+  base: Pick<ActionInput, "toolName" | "input" | "cwd">,
+  kind: "file_read" | "file_write",
+  paths: string[],
+): ActionInput => ({
+  ...base,
+  kind,
+  path: paths[0],
+  ...(paths.length > 1 ? { input: { ...base.input, paths } } : {}),
+});
 
 const OPENCODE_UNGOVERNED = new Set([
   "todowrite",
@@ -191,11 +207,9 @@ export function fromOpenCode(
       action = { ...base, kind: "file_write", path: absolute(cwd, str(args.filePath)) };
       break;
     case "patch":
-    case "apply_patch": {
-      const first = patchPaths(str(args.patchText) ?? str(args.patch))[0];
-      action = { ...base, kind: "file_write", path: absolute(cwd, first) };
+    case "apply_patch":
+      action = onPaths(base, "file_write", patchPaths(str(args.patchText) ?? str(args.patch), cwd));
       break;
-    }
     case "webfetch":
       action = { ...base, kind: "http", url: str(args.url), method: "GET" };
       break;
@@ -269,8 +283,8 @@ export function fromCodex(
     const command = commandText(input.command);
     if (command) action = { ...base, kind: "shell", command };
   } else if (toolName === "apply_patch") {
-    const first = patchPaths(commandText(input.command) ?? str(input.input))[0];
-    action = { ...base, kind: "file_write", path: absolute(cwd, first) };
+    const paths = patchPaths(commandText(input.command) ?? str(input.input), cwd);
+    action = onPaths(base, "file_write", paths);
   } else if (toolName.startsWith("mcp__")) {
     action = { ...base, kind: "mcp", ...mcpFields(input) };
   }
@@ -290,8 +304,8 @@ export const GeminiPayloadSchema = z
 export type GeminiPayload = z.infer<typeof GeminiPayloadSchema>;
 
 const firstUrl = (text: string | undefined) => text?.match(/https?:\/\/[^\s"'<>)]+/)?.[0];
-const firstString = (value: unknown) =>
-  Array.isArray(value) ? value.find((v): v is string => typeof v === "string") : str(value);
+const strings = (value: unknown): string[] =>
+  (Array.isArray(value) ? value : [value]).filter((v): v is string => Boolean(str(v)));
 
 /** Tool argument keys from https://geminicli.com/docs/reference/tools#tool-argument-keys. */
 export function fromGemini(
@@ -313,9 +327,11 @@ export function fromGemini(
     case "read_file":
       action = { ...base, kind: "file_read", path: absolute(root, str(input.file_path)) };
       break;
-    case "read_many_files":
-      action = { ...base, kind: "file_read", path: under(root, firstString(input.include)) };
+    case "read_many_files": {
+      const include = strings(input.include).map((p) => under(root, p));
+      action = onPaths(base, "file_read", include.length > 0 ? include : [root]);
       break;
+    }
     case "list_directory":
       action = { ...base, kind: "file_read", path: dir };
       break;
@@ -411,8 +427,8 @@ export function fromCopilot(
       action = { ...base, kind: "file_write", path };
       break;
     case "apply_patch": {
-      const first = patchPaths(str(input.input) ?? str(input.patch) ?? str(input.value))[0];
-      action = { ...base, kind: "file_write", path: absolute(cwd, first) ?? path };
+      const paths = patchPaths(str(input.input) ?? str(input.patch) ?? str(input.value), cwd);
+      action = onPaths(base, "file_write", paths.length > 0 ? paths : path ? [path] : []);
       break;
     }
     case "web_fetch":

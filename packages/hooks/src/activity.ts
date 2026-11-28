@@ -263,6 +263,15 @@ export async function flush(options: FlushOptions = {}): Promise<FlushResult> {
         await sleep(20);
         idle = 0;
       }
+      // Over the cap (kept while offline): the oldest batches go first.
+      let total = batches(dir).reduce((n, f) => n + statSync(join(dir, f)).size, 0);
+      for (const name of batches(dir)) {
+        if (total <= SPOOL_MAX_TOTAL_BYTES) break;
+        const size = statSync(join(dir, name)).size;
+        result.dropped += parseLines(readFileSync(join(dir, name), "utf8")).length;
+        rmSync(join(dir, name), { force: true });
+        total -= size;
+      }
       for (const name of batches(dir)) {
         const file = join(dir, name);
         const entries = parseLines(readFileSync(file, "utf8"));
@@ -337,17 +346,7 @@ export async function flush(options: FlushOptions = {}): Promise<FlushResult> {
         }
         rmSync(file, { force: true });
       }
-      if (failed) break;
-      // Over the cap: the oldest batches go first.
-      let total = batches(dir).reduce((n, f) => n + statSync(join(dir, f)).size, 0);
-      for (const name of batches(dir)) {
-        if (total <= SPOOL_MAX_TOTAL_BYTES) break;
-        const size = statSync(join(dir, name)).size;
-        result.dropped += parseLines(readFileSync(join(dir, name), "utf8")).length;
-        rmSync(join(dir, name), { force: true });
-        total -= size;
-      }
-      if (!options.linger) break;
+      if (failed || !options.linger) break;
       await sleep(IDLE_MS);
       const pending = existsSync(live) && statSync(live).size > 0;
       idle = pending ? 0 : idle + 1;

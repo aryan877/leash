@@ -187,6 +187,19 @@ describe("fail closed", () => {
     }
   });
 
+  test("a revoked token fails closed and says so, not that the gateway is down", async () => {
+    const { fetch } = mockFetch(() => json({ error: "Unknown or revoked agent token." }, 401));
+    const hso = parse(
+      (await runHook("claude-code", bashPayload("x"), deps({ fetch, findings: [critical] })))
+        .stdout,
+    );
+    expect(hso.permissionDecision).toBe("deny");
+    expect(hso.permissionDecisionReason).toContain(
+      "had its agent token refused by its gateway at http://gateway.test",
+    );
+    expect(hso.permissionDecisionReason).not.toContain("gateway is down");
+  });
+
   test("a gateway that holds past the approval timeout fails closed", async () => {
     const hanging = mockFetch(
       (_url, init) =>

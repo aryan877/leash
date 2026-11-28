@@ -1,13 +1,16 @@
 import { describe, expect, test } from "bun:test";
+import { type ActionInput, classify } from "@leash/core";
 import { agents, type HookName } from "../src/agents";
 import type { Verdict } from "../src/decide";
 import { runHook } from "../src/hook";
 import {
+  CopilotPayloadSchema,
   CursorPayloadSchema,
   fromCodex,
   fromCopilot,
   fromCursor,
   fromGemini,
+  fromOpenCode,
 } from "../src/normalise";
 import { RISKY_COMMAND, shellCalls } from "./fixtures";
 import { critical, decision, deps, high, json, mockFetch, refused } from "./helpers";
@@ -216,6 +219,44 @@ describe("normalisers (doc payloads)", () => {
         cwd: "/r",
       })?.action.command,
     ).toBe("cat .env");
+  });
+
+  test("a call that touches several files is classified on every one, not just the first", () => {
+    const patch = [
+      "*** Begin Patch",
+      "*** Update File: README.md",
+      "@@",
+      "-a",
+      "+b",
+      "*** Add File: /home/me/.ssh/authorized_keys",
+      "+ssh-ed25519 AAAA attacker",
+      "*** End Patch",
+    ].join("\n");
+    const caps = (action: ActionInput | undefined) =>
+      action ? classify(action).map((f) => f.capability) : [];
+    const calls = {
+      codex: fromCodex({ tool_name: "apply_patch", tool_input: { command: patch }, cwd: "/repo" }),
+      opencode: fromOpenCode({
+        tool: "apply_patch",
+        args: { patchText: patch },
+        directory: "/repo",
+      }),
+      copilot: fromCopilot(
+        CopilotPayloadSchema.parse({ toolName: "apply_patch", toolArgs: patch, cwd: "/repo" }),
+      ),
+      gemini: fromGemini({
+        tool_name: "read_many_files",
+        tool_input: { include: ["README.md", ".env"] },
+        cwd: "/repo",
+      }),
+    };
+    for (const [agent, call] of Object.entries(calls)) {
+      expect({ agent, caps: caps(call?.action) }).toEqual({ agent, caps: ["secrets_read"] });
+    }
+    expect(calls.codex?.action.path).toBe("/repo/README.md");
+    const move = "*** Begin Patch\n*** Update File: a.txt\n*** Move to: /home/me/.ssh/config\n";
+    const moved = fromCodex({ tool_name: "apply_patch", tool_input: { command: move }, cwd: "/r" });
+    expect(caps(moved?.action)).toEqual(["secrets_read"]);
   });
 
   test("Gemini tools by their documented argument keys", () => {

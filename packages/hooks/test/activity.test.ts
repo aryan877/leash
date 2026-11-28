@@ -4,7 +4,9 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -17,6 +19,7 @@ import {
   forTimeline,
   kickFlush,
   SPOOL_MAX_BYTES,
+  SPOOL_MAX_TOTAL_BYTES,
   type SpoolEntry,
   spool,
 } from "../src/activity";
@@ -141,6 +144,24 @@ describe("spool and flush", () => {
     const { fetch, calls } = mockFetch(() => json({}));
     expect(await flush(flushOpts(fetch))).toMatchObject({ sent: 1 });
     expect(bodies(calls)[0]?.items).toHaveLength(1);
+  });
+
+  test("offline, the kept batches still stop at the total cap, oldest dropped first", async () => {
+    mkdirSync(dir, { recursive: true });
+    const line = `${JSON.stringify(action("x".repeat(1000)))}\n`;
+    const batch = line.repeat(Math.ceil(SPOOL_MAX_BYTES / line.length));
+    for (let i = 1; i <= 5; i++) writeFileSync(join(dir, `batch-${i}-1.jsonl`), batch);
+    spool(action("newest"), dir);
+    const down = mockFetch(() => {
+      throw new TypeError("Unable to connect");
+    });
+    const result = await flush({ ...flushOpts(down.fetch), force: true });
+    expect(result.dropped).toBeGreaterThan(0);
+    const left = readdirSync(dir).filter((f) => f.startsWith("batch-"));
+    const total = left.reduce((n, f) => n + statSync(join(dir, f)).size, 0);
+    expect(total).toBeLessThanOrEqual(SPOOL_MAX_TOTAL_BYTES);
+    expect(left).not.toContain("batch-1-1.jsonl");
+    expect(left.some((f) => readFileSync(join(dir, f), "utf8").includes('"newest"'))).toBe(true);
   });
 
   test("one flusher at a time; kickFlush only starts one when nobody is flushing", async () => {
