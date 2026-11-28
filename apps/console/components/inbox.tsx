@@ -344,8 +344,8 @@ export function Inbox() {
                   email. Confirm it on the request below.
                 </p>
               ) : null}
-              {/* Desktop: the list beside the focused card. */}
-              <div className="hidden gap-5 md:grid md:grid-cols-[340px_minmax(0,1fr)]">
+              {/* Wide screens: the list beside the focused card. */}
+              <div className="hidden gap-5 xl:grid xl:grid-cols-[340px_minmax(0,1fr)]">
                 <div className="flex flex-col gap-0.5 self-start rounded-xl bg-panel p-1.5 shadow-[inset_0_0_0_1px_var(--ds-gray-400)]">
                   {ordered.map((a) => (
                     <Row
@@ -366,8 +366,8 @@ export function Inbox() {
                   </div>
                 ) : null}
               </div>
-              {/* Phone: every request as a full card, thumb-sized buttons. */}
-              <div className="flex flex-col gap-4 md:hidden">
+              {/* Narrower: every request as a full card, thumb-sized buttons. */}
+              <div className="flex flex-col gap-4 xl:hidden">
                 {ordered.map((a) => (
                   <ApprovalCard key={a.id} approval={a} decision={decisionFor.get(a.id)} />
                 ))}

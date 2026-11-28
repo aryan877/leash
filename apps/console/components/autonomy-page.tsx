@@ -207,11 +207,19 @@ function stageCopy(
         blocked: "Blocked by the guardrail",
       };
     case "completed":
-      return {
-        tone: "blue",
-        title: "Experiment complete",
-        body: "Flagsmith has stopped splitting sessions and its results are final.",
-      };
+      return r && r.chanceToWin >= WIN_AT && r.guardrailOk !== false
+        ? {
+            tone: "green",
+            title: "Auto won and is rolled out",
+            body: `Flagsmith was ${p} sure that reading production without asking cuts human interruptions${
+              r.lift === undefined ? "" : ` (${signed(r.lift)})`
+            }. Trusted agents now read production without asking.`,
+          }
+        : {
+            tone: "blue",
+            title: "Experiment complete",
+            body: "Flagsmith has stopped splitting sessions and its results are final.",
+          };
   }
 }
 
