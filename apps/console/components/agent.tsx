@@ -45,9 +45,9 @@ export function AgentLabel({
 }) {
   const { name, host } = agentName(agent.id);
   return (
-    <span className={cn("inline-flex min-w-0 items-center gap-2", className)}>
+    <span className={cn("flex min-w-0 max-w-full items-center gap-2", className)} title={agent.id}>
       <ToolIcon tool={agent.tool} />
-      <span className="min-w-0">
+      <span className="min-w-0 flex-1 overflow-hidden">
         <span className="block truncate font-mono text-12">
           <span className="text-gray-1000">{name}</span>
           <span className="text-gray-800">{host}</span>
