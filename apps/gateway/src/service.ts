@@ -230,6 +230,12 @@ export class LeashService {
       ...(actorUserId && { actorUserId }),
     } as LeashEvent;
     await this.store.insertEvent(event, actorUserId);
+    this.broadcast(event);
+    return event;
+  }
+
+  /** Live listeners only (SSE); nothing is stored. */
+  private broadcast(event: LeashEvent) {
     for (const listener of this.listeners) {
       try {
         listener(event);
@@ -237,7 +243,6 @@ export class LeashService {
         this.log(`event listener failed: ${String(error)}`);
       }
     }
-    return event;
   }
 
   private iso(offsetMs = 0) {
@@ -1076,6 +1081,16 @@ export class LeashService {
       },
       context.tokenId,
     );
+    // SSE only: the items are already stored as timeline rows, and keeping every batch in the
+    // event history would crowd decisions out of /v1/events.
+    this.broadcast({
+      type: "activity",
+      id: newId("evt"),
+      at: now,
+      sessionKey: key,
+      agent,
+      items: request.items,
+    });
   }
 
   /**

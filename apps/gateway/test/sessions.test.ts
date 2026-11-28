@@ -45,6 +45,11 @@ describe("sessions", () => {
       counts: { actions: 1, risky: 0, blocked: 0, waiting: 0 },
       pending: [],
     });
+    // One live (SSE-only) event per batch, not kept in the event history.
+    expect(c.events.filter((e) => e.type === "activity")).toMatchObject([
+      { sessionKey: key, agent: { id: claude.id }, items: [{ kind: "session_start" }, {}, {}] },
+    ]);
+    expect(c.db.events.filter((e) => e.type === "activity")).toEqual([]);
     // Agent rows follow activity too, so the inspector knows the agent.
     expect((await c.db.getAgent(claude.id))?.agent.branch).toBe("main");
   });
