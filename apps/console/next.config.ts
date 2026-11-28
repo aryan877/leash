@@ -13,7 +13,14 @@ for (const dir of [process.cwd(), root]) {
 const env = process.env;
 
 const nextConfig: NextConfig = {
-  transpilePackages: ["@leash/ui", "@leash/core", "@leash/auth", "@leash/database", "@leash/email"],
+  transpilePackages: [
+    "@leash/ui",
+    "@leash/icons",
+    "@leash/core",
+    "@leash/auth",
+    "@leash/database",
+    "@leash/email",
+  ],
   serverExternalPackages: ["postgres", "nodemailer"],
   turbopack: { root },
   devIndicators: false,

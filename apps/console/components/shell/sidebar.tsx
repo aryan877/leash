@@ -152,8 +152,8 @@ function SessionRow({ session, active }: { session: SessionSummary; active: bool
         active ? "bg-selected" : "hover:bg-hover",
       )}
     >
-      <span className="pt-px">
-        <AgentTile agent={session.agent} />
+      <span className="pt-0.5">
+        <AgentTile agent={session.agent} size={28} />
       </span>
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-2">

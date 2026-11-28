@@ -91,7 +91,15 @@ export function HighlightedText({
       {segments.map((s, i) =>
         s.hit ? (
           // biome-ignore lint/suspicious/noArrayIndexKey: segments are positional
-          <mark key={i} className={cn("rounded-[3px] px-px box-decoration-clone", markTone[tone])}>
+          <mark
+            key={i}
+            className={cn(
+              "rounded-[3px] px-px box-decoration-clone",
+              // Short fragments never split mid-flag (e.g. a lone "-" before "-shadow-…").
+              s.text.length <= 64 && "whitespace-nowrap",
+              markTone[tone],
+            )}
+          >
             {s.text}
           </mark>
         ) : (

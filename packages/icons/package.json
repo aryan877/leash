@@ -3,8 +3,18 @@
   "private": true,
   "type": "module",
   "sideEffects": false,
-  "exports": { ".": "./src/index.ts", "./marks": "./src/marks/index.ts", "./illustrations": "./src/illustrations/index.ts" },
-  "scripts": { "typecheck": "tsc -p ." },
-  "peerDependencies": { "react": "19.3.1" },
-  "devDependencies": { "@types/react": "19.3.3" }
+  "exports": {
+    ".": "./src/index.ts",
+    "./marks": "./src/marks/index.ts",
+    "./illustrations": "./src/illustrations/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p ."
+  },
+  "peerDependencies": {
+    "react": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3"
+  }
 }
