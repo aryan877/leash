@@ -37,6 +37,14 @@ export type Parsed =
   | { ok: true; call: NormalisedCall | null; event?: string }
   | { ok: false; error: string };
 
+export type LifecycleKind = "session_start" | "session_end" | "prompt";
+
+/**
+ * The agent's own names for the events Leash reports to the session timeline, where its hook docs
+ * define them. These hooks only report; they never block and never add context.
+ */
+export type LifecycleEvents = Record<LifecycleKind, string>;
+
 /** Everything that differs between agents. The decision path in between is shared. */
 export interface AgentAdapter {
   name: HookName;
@@ -52,6 +60,9 @@ export interface AgentAdapter {
   output(verdict: Verdict, event?: string): HookResult;
   /** The payload couldn't be read: block in the agent's own terms. */
   unreadable(message: string): HookResult;
+  lifecycle?: LifecycleEvents;
+  /** The do-nothing answer to a lifecycle event (no context added, nothing blocked). */
+  quiet?(kind: LifecycleKind): HookResult;
 }
 
 const ok = (stdout = "", exitCode = 0): HookResult => ({ stdout, stderr: "", exitCode });
@@ -100,6 +111,13 @@ const claudeCode: AgentAdapter = {
     });
   },
   unreadable: block,
+  // https://code.claude.com/docs/en/hooks: stdout on SessionStart/UserPromptSubmit becomes context.
+  lifecycle: {
+    session_start: "SessionStart",
+    session_end: "SessionEnd",
+    prompt: "UserPromptSubmit",
+  },
+  quiet: () => ok(),
 };
 
 const codex: AgentAdapter = {
@@ -119,6 +137,13 @@ const codex: AgentAdapter = {
     });
   },
   unreadable: block,
+  // https://learn.chatgpt.com/codex/hooks: plain stdout on SessionStart/UserPromptSubmit is context.
+  lifecycle: {
+    session_start: "SessionStart",
+    session_end: "SessionEnd",
+    prompt: "UserPromptSubmit",
+  },
+  quiet: () => ok(),
 };
 
 const gemini: AgentAdapter = {
@@ -135,6 +160,9 @@ const gemini: AgentAdapter = {
     return json({ decision: "allow", systemMessage: verdict.reason });
   },
   unreadable: block,
+  // https://geminicli.com/docs/hooks/reference/: BeforeAgent carries the prompt; stdout is JSON.
+  lifecycle: { session_start: "SessionStart", session_end: "SessionEnd", prompt: "BeforeAgent" },
+  quiet: () => ok("{}"),
 };
 
 const copilot: AgentAdapter = {
@@ -158,6 +186,13 @@ const copilot: AgentAdapter = {
   },
   // A non-zero exit already denies in Copilot, but a JSON deny carries the reason.
   unreadable: (message) => json({ permissionDecision: "deny", permissionDecisionReason: message }),
+  // https://docs.github.com/en/copilot/reference/hooks-reference: their output is ignored or optional.
+  lifecycle: {
+    session_start: "sessionStart",
+    session_end: "sessionEnd",
+    prompt: "userPromptSubmitted",
+  },
+  quiet: () => ok(),
 };
 
 const CURSOR_ASKS = new Set(["beforeShellExecution", "beforeMCPExecution"]);
@@ -193,6 +228,13 @@ const cursor: AgentAdapter = {
   },
   unreadable: (message) =>
     json({ permission: "deny", user_message: message, agent_message: message }),
+  // https://cursor.com/docs/agent/hooks: sessionStart/End are fire-and-forget; the prompt hook answers.
+  lifecycle: {
+    session_start: "sessionStart",
+    session_end: "sessionEnd",
+    prompt: "beforeSubmitPrompt",
+  },
+  quiet: (kind) => (kind === "prompt" ? json({ continue: true }) : ok("{}")),
 };
 
 const opencode: AgentAdapter = {

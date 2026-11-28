@@ -1,4 +1,5 @@
 import {
+  type ActivityRequest,
   type Approval,
   type ApprovalAnswer,
   ApprovalSchema,
@@ -53,6 +54,8 @@ export interface GatewayClient {
   health(): Promise<Health>;
   /** The organisation and token behind this agent token (GET /v1/whoami). */
   whoami(): Promise<WhoAmI>;
+  /** Background timeline activity (POST /v1/activity). Any 2xx is success; the body is ignored. */
+  activity(request: ActivityRequest, timeoutMs?: number): Promise<void>;
   kill(): Promise<KillSwitch>;
   setKill(on: boolean, reason?: string): Promise<KillSwitch>;
   approvals(status?: Approval["status"]): Promise<Approval[]>;
@@ -76,7 +79,7 @@ export function createGatewayClient(options: GatewayClientOptions): GatewayClien
   async function call<T>(
     method: "GET" | "POST",
     path: string,
-    schema: z.ZodType<T>,
+    schema: z.ZodType<T> | null,
     body?: unknown,
     timeoutMs = defaultTimeout,
   ): Promise<T> {
@@ -102,6 +105,7 @@ export function createGatewayClient(options: GatewayClientOptions): GatewayClien
       );
     }
     const text = await response.text().catch(() => "");
+    if (response.ok && schema === null) return undefined as T;
     if (!response.ok) {
       const detail = text.slice(0, 200).trim();
       throw new GatewayError(
@@ -120,7 +124,7 @@ export function createGatewayClient(options: GatewayClientOptions): GatewayClien
         response.status,
       );
     }
-    const parsed = schema.safeParse(json);
+    const parsed = (schema as z.ZodType<T>).safeParse(json);
     if (!parsed.success) {
       throw new GatewayError(
         `${method} ${path} returned an unexpected shape: ${parsed.error.issues[0]?.message ?? "invalid"}`,
@@ -136,6 +140,8 @@ export function createGatewayClient(options: GatewayClientOptions): GatewayClien
     decide: (request, timeoutMs) => call("POST", "/v1/decide", DecisionSchema, request, timeoutMs),
     health: () => call("GET", "/health", HealthSchema),
     whoami: () => call("GET", "/v1/whoami", WhoAmISchema),
+    activity: (request, timeoutMs = 3000) =>
+      call<void>("POST", "/v1/activity", null, request, timeoutMs),
     kill: () => call("GET", "/v1/kill", KillSwitchSchema),
     setKill: (on, reason) =>
       call("POST", "/v1/kill", KillSwitchSchema, reason ? { on, reason } : { on }),

@@ -72,6 +72,8 @@ export function deps(overrides: Partial<HookDeps> & { findings?: Finding[] } = {
     git: () => undefined,
     host: "test",
     classify: () => findings,
+    // Unit tests never write to the real ~/.leash/spool; activity tests pass their own sink.
+    activity: false,
     ...rest,
   };
 }

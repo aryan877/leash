@@ -195,6 +195,16 @@ export const LeashEventSchema = z.discriminatedUnion("type", [
       agentId: z.string().optional(),
     }),
   }),
+  z.object({
+    type: z.literal("activity"),
+    id: z.string(),
+    at: z.string(),
+    actorUserId: z.string().optional(),
+    /** One per activity batch from a hook, so the sidebar and timeline update live. */
+    sessionKey: z.string(),
+    agent: AgentRefSchema,
+    items: z.array(z.lazy(() => ActivityItemSchema)),
+  }),
 ]);
 export type LeashEvent = z.infer<typeof LeashEventSchema>;
 

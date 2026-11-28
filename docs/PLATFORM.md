@@ -68,6 +68,11 @@ infra/compose.yml Postgres 16 (:5462) + Mailpit (SMTP :1025, UI :8025) for local
    puts it at `~/.leash/bin/leash`, checks the token with `GET /v1/whoami`, writes
    `~/.leash/config.json` (mode 600), adds user-level hooks that run that binary, and runs
    `leash doctor`. Undo: `~/.leash/bin/leash uninstall`.
+   Session timeline: besides the pre-tool gate, the hooks report work allowed locally and session
+   start/end (Claude Code, Codex, Gemini CLI, Copilot CLI, Cursor; OpenCode reports actions only) to
+   `POST /v1/activity` in the background via `~/.leash/spool` and a detached `leash flush`. The user's
+   prompt is sent only when installed with `--capture-prompts` (truncated to 2,000 chars).
+   `LEASH_ACTIVITY=off` disables reporting. Every request carries `agent.host` and `agent.branch`.
 4. **Invite your team:** by email, with a role. The email has an accept link, and locally it lands in
    Mailpit.
 5. Approvals appear for every approver. Whoever answers first wins, and their name is on the grant.

@@ -7,6 +7,7 @@ import {
   CLAUDE_CODE_MATCHER,
   CLI_PATH,
   CODEX_MATCHER,
+  capturesPrompts,
   GEMINI_MATCHER,
   hookCommand,
   installClaudeCode,
@@ -35,7 +36,7 @@ const install = (timeoutSeconds = 150) =>
   installClaudeCode({ projectDir: dir, bunPath: BUN, timeoutSeconds });
 
 describe("install claude-code", () => {
-  test("creates settings with one anchored PreToolUse entry", () => {
+  test("creates settings with one anchored PreToolUse entry plus session start/end", () => {
     const result = install();
     expect(result).toMatchObject({ changed: true, created: true });
     expect(read()).toEqual({
@@ -50,6 +51,28 @@ describe("install claude-code", () => {
                 timeout: 150,
                 onFailure: "block",
                 statusMessage: "Leash is checking this action",
+              },
+            ],
+          },
+        ],
+        SessionStart: [
+          {
+            hooks: [
+              {
+                type: "command",
+                command: `'/opt/bun dir/bin/bun' ${CLI_PATH} hook claude-code --event SessionStart`,
+                timeout: 10,
+                async: true,
+              },
+            ],
+          },
+        ],
+        SessionEnd: [
+          {
+            hooks: [
+              {
+                type: "command",
+                command: `'/opt/bun dir/bin/bun' ${CLI_PATH} hook claude-code --event SessionEnd`,
               },
             ],
           },
@@ -133,6 +156,11 @@ describe("install codex, gemini, copilot, cursor (project config only)", () => {
   const readJson = (...parts: string[]) => JSON.parse(readFileSync(join(dir, ...parts), "utf8"));
 
   test("codex: .codex/hooks.json PreToolUse with an anchored matcher, idempotent", () => {
+    const session = (event: string) => ({
+      type: "command",
+      command: `'/opt/bun dir/bin/bun' ${CLI_PATH} hook codex --event ${event}`,
+      timeout: 10,
+    });
     expect(installCodex(options()).changed).toBe(true);
     expect(readJson(".codex", "hooks.json")).toEqual({
       hooks: {
@@ -149,6 +177,8 @@ describe("install codex, gemini, copilot, cursor (project config only)", () => {
             ],
           },
         ],
+        SessionStart: [{ hooks: [session("SessionStart")] }],
+        SessionEnd: [{ hooks: [session("SessionEnd")] }],
       },
     });
     expect(installCodex(options()).changed).toBe(false);
@@ -176,6 +206,20 @@ describe("install codex, gemini, copilot, cursor (project config only)", () => {
             type: "command",
             bash: `'/opt/bun dir/bin/bun' ${CLI_PATH} hook copilot`,
             timeoutSec: 150,
+          },
+        ],
+        sessionStart: [
+          {
+            type: "command",
+            bash: `'/opt/bun dir/bin/bun' ${CLI_PATH} hook copilot --event sessionStart`,
+            timeoutSec: 10,
+          },
+        ],
+        sessionEnd: [
+          {
+            type: "command",
+            bash: `'/opt/bun dir/bin/bun' ${CLI_PATH} hook copilot --event sessionEnd`,
+            timeoutSec: 10,
           },
         ],
       },
@@ -378,5 +422,105 @@ describe("uninstall", () => {
     expect(uninstall("opencode", plugin).changed).toBe(false);
     expect(existsSync(plugin)).toBe(true);
     expect(uninstall("codex", join(dir, ".codex", "hooks.json")).changed).toBe(false);
+  });
+});
+
+describe("session timeline hooks", () => {
+  const options = (capturePrompts = false) => ({
+    projectDir: dir,
+    bunPath: BUN,
+    timeoutSeconds: 150,
+    capturePrompts,
+  });
+  const readJson = (...parts: string[]) => JSON.parse(readFileSync(join(dir, ...parts), "utf8"));
+
+  test("prompts are opt-in: --capture-prompts adds UserPromptSubmit (async), a plain re-install removes it", () => {
+    const first = installClaudeCode(options(false));
+    expect(first.notes.join(" ")).toContain("prompts aren't sent (opt in: --capture-prompts)");
+    expect(readJson(".claude", "settings.json").hooks.UserPromptSubmit).toBeUndefined();
+    expect(capturesPrompts("claude-code", settingsPath())).toBe(false);
+
+    const opted = installClaudeCode(options(true));
+    expect(opted.notes.join(" ")).toContain("prompts (UserPromptSubmit, up to 2,000 chars)");
+    expect(readJson(".claude", "settings.json").hooks.UserPromptSubmit).toEqual([
+      {
+        hooks: [
+          {
+            type: "command",
+            command: `'/opt/bun dir/bin/bun' ${CLI_PATH} hook claude-code --event UserPromptSubmit`,
+            timeout: 10,
+            async: true,
+          },
+        ],
+      },
+    ]);
+    expect(capturesPrompts("claude-code", settingsPath())).toBe(true);
+    expect(installClaudeCode(options(true)).changed).toBe(false);
+
+    installClaudeCode(options(false));
+    expect(readJson(".claude", "settings.json").hooks.UserPromptSubmit).toBeUndefined();
+    expect(capturesPrompts("claude-code", settingsPath())).toBe(false);
+  });
+
+  test("a user's own UserPromptSubmit hook survives opting out", () => {
+    mkdirSync(join(dir, ".claude"), { recursive: true });
+    const mine = { hooks: [{ type: "command", command: "./log-prompt.sh" }] };
+    writeFileSync(settingsPath(), JSON.stringify({ hooks: { UserPromptSubmit: [mine] } }));
+    installClaudeCode(options(true));
+    expect(readJson(".claude", "settings.json").hooks.UserPromptSubmit).toHaveLength(2);
+    installClaudeCode(options(false));
+    expect(readJson(".claude", "settings.json").hooks.UserPromptSubmit).toEqual([mine]);
+  });
+
+  test("each agent gets its documented lifecycle events; Cursor's never fail closed", () => {
+    installCodex(options(true));
+    installGemini(options(true));
+    installCopilot(options(true));
+    installCursor(options(true));
+    const events = (file: string[]) => Object.keys(readJson(...file).hooks).sort();
+    expect(events([".codex", "hooks.json"])).toEqual([
+      "PreToolUse",
+      "SessionEnd",
+      "SessionStart",
+      "UserPromptSubmit",
+    ]);
+    expect(events([".gemini", "settings.json"])).toEqual([
+      "BeforeAgent",
+      "BeforeTool",
+      "SessionEnd",
+      "SessionStart",
+    ]);
+    expect(events([".github", "hooks", "leash.json"])).toEqual([
+      "preToolUse",
+      "sessionEnd",
+      "sessionStart",
+      "userPromptSubmitted",
+    ]);
+    const cursor = readJson(".cursor", "hooks.json").hooks;
+    expect(cursor.beforeSubmitPrompt).toEqual([
+      {
+        command: `'/opt/bun dir/bin/bun' ${CLI_PATH} hook cursor --event beforeSubmitPrompt`,
+        timeout: 10,
+      },
+    ]);
+    expect(cursor.sessionStart[0].failClosed).toBeUndefined();
+    expect(cursor.beforeShellExecution[0].failClosed).toBe(true);
+  });
+
+  test("doctor reads the gate command, not a lifecycle one, whatever the key order", () => {
+    mkdirSync(join(dir, ".claude"), { recursive: true });
+    writeFileSync(settingsPath(), JSON.stringify({ hooks: { SessionStart: [] } }));
+    installClaudeCode(options(false));
+    expect(Object.keys(readJson(".claude", "settings.json").hooks)[0]).toBe("SessionStart");
+    expect(installedCommand("claude-code", settingsPath())).toBe(hookCommand("claude-code", BUN));
+  });
+
+  test("uninstall removes the lifecycle hooks too", () => {
+    installCopilot(options(true));
+    installCursor(options(true));
+    uninstall("cursor", join(dir, ".cursor", "hooks.json"));
+    expect(readJson(".cursor", "hooks.json")).toEqual({ version: 1 });
+    uninstall("copilot", join(dir, ".github", "hooks", "leash.json"));
+    expect(existsSync(join(dir, ".github", "hooks", "leash.json"))).toBe(false);
   });
 });

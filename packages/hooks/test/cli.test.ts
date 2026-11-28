@@ -45,6 +45,12 @@ beforeAll(() => {
       });
       const route = `${req.method} ${url.pathname}`;
       if (route === "GET /health") return Response.json({ ok: true, flagsmith: true });
+      if (route === "POST /v1/activity") {
+        if (req.headers.get("authorization") !== "Bearer cli-token") {
+          return Response.json({ error: "unknown token" }, { status: 401 });
+        }
+        return new Response(null, { status: 204 });
+      }
       if (route === "GET /v1/whoami") {
         if (req.headers.get("authorization") !== "Bearer cli-token") {
           return Response.json(
@@ -106,6 +112,8 @@ async function leash(
       LEASH_TOKEN: "cli-token",
       // Tests must never reach a real Flagsmith: no CLI unless a test passes a fake one.
       LEASH_FLAGSMITH_CLI: "off",
+      // No background flushers outliving a test, unless a test turns activity on.
+      LEASH_ACTIVITY: "off",
       ...extraEnv,
     },
   });
@@ -347,6 +355,98 @@ describe("whoami, doctor, uninstall (own HOME)", () => {
       { agent: "gemini", path: join(fresh, ".gemini", "settings.json"), changed: true },
     ]);
     expect((await run(["uninstall"], env)).stdout).toContain("Gemini CLI");
+  });
+});
+
+describe("session activity (subprocess, real detached flusher)", () => {
+  let own: string;
+  let repo: string;
+  beforeAll(() => {
+    own = mkdtempSync(join(tmpdir(), "leash-activity-cli-"));
+    repo = join(own, "rentals-api");
+    mkdirSync(repo, { recursive: true });
+    Bun.spawnSync(["git", "init", "-q", "-b", "feature/timeline"], { cwd: repo });
+  });
+  afterAll(() => rmSync(own, { recursive: true, force: true }));
+  const on = { HOME: "", LEASH_ACTIVITY: "on" };
+  const run = (args: string[], stdin?: string) => leash(args, stdin, { ...on, HOME: own }, repo);
+  const activity = () =>
+    seen.filter((r) => r.path === "/v1/activity") as {
+      body: {
+        agent: Record<string, string>;
+        items: { kind: string; action?: { command?: string } }[];
+      };
+    }[];
+  async function until(check: () => boolean, ms = 8000) {
+    const end = Date.now() + ms;
+    while (!check() && Date.now() < end) await Bun.sleep(50);
+    return check();
+  }
+
+  test("an ordinary call returns at once and reaches /v1/activity in the background", async () => {
+    const payload = JSON.stringify({
+      session_id: "sess-tl",
+      cwd: repo,
+      hook_event_name: "PreToolUse",
+      tool_name: "Bash",
+      tool_input: { command: "git status" },
+    });
+    const r = await run(["hook", "claude-code"], payload);
+    expect(r).toEqual({ stdout: "", stderr: "", code: 0 });
+    expect(await until(() => activity().length > 0)).toBe(true);
+    const [first] = activity();
+    expect(first?.body.agent).toMatchObject({
+      tool: "claude-code",
+      repo: "rentals-api",
+      sessionId: "sess-tl",
+      branch: "feature/timeline",
+    });
+    expect(first?.body.agent.host).toBeString();
+    expect(first?.body.items[0]).toMatchObject({
+      kind: "action",
+      action: { command: "git status" },
+    });
+    expect(await until(() => !existsSync(join(own, ".leash", "spool", "flush.lock")))).toBe(true);
+  });
+
+  test("lifecycle hooks are silent and land in the same session; flush by hand reports", async () => {
+    const before = activity().length;
+    const start = await run(
+      ["hook", "claude-code", "--event", "SessionStart"],
+      JSON.stringify({
+        session_id: "sess-tl",
+        cwd: repo,
+        hook_event_name: "SessionStart",
+        source: "startup",
+      }),
+    );
+    expect(start).toEqual({ stdout: "", stderr: "", code: 0 });
+    expect(await until(() => activity().length > before)).toBe(true);
+    expect(
+      activity()
+        .at(-1)
+        ?.body.items.map((i) => i.kind),
+    ).toEqual(["session_start"]);
+    expect(await until(() => !existsSync(join(own, ".leash", "spool", "flush.lock")))).toBe(true);
+    const flushed = await run(["flush"]);
+    expect(flushed.code).toBe(0);
+    expect(flushed.stdout).toContain("activity: 0 sent");
+  });
+
+  test("install --capture-prompts adds the prompt hook, and doctor says so", async () => {
+    expect((await run(["install", "claude-code", "--global", "--capture-prompts"])).code).toBe(0);
+    const settings = JSON.parse(readFileSync(join(own, ".claude", "settings.json"), "utf8"));
+    expect(Object.keys(settings.hooks).sort()).toEqual([
+      "PreToolUse",
+      "SessionEnd",
+      "SessionStart",
+      "UserPromptSubmit",
+    ]);
+    const doctor = await run(["doctor"]);
+    expect(doctor.stdout).toMatch(/Claude Code +user +on a Leash · prompts captured/);
+    expect(doctor.stdout).toContain("0 waiting to send");
+    await run(["install", "claude-code", "--global"]);
+    expect((await run(["doctor"])).stdout).not.toContain("prompts captured");
   });
 });
 

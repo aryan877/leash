@@ -147,6 +147,11 @@ curl -fsSL http://localhost:5190/install.sh | sh -s -- --token lsh_… --agent c
 It installs a self-contained `~/.leash/bin/leash`, writes the hook into the agent's settings, and runs `leash doctor`.
 Undo it with `~/.leash/bin/leash uninstall`.
 
+For the session timeline, the hook also reports ordinary calls it allowed locally, plus session start and end,
+in the background: it appends to `~/.leash/spool` and a detached `leash flush` posts to `/v1/activity`, so the
+agent never waits. Prompts are **opt-in**: add `--capture-prompts` to send each prompt (up to 2,000 chars);
+re-run without it to stop. `LEASH_ACTIVITY=off` turns all background reporting off.
+
 ### Re-enact the incidents
 
 ```bash

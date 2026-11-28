@@ -83,6 +83,15 @@ interface RawFeatureState {
   updated_at?: string;
 }
 
+interface RawTrait {
+  trait_key: string;
+  value_type?: string;
+  string_value?: string | null;
+  integer_value?: number | null;
+  float_value?: number | null;
+  boolean_value?: boolean | null;
+}
+
 const asString = (value: unknown): string | null =>
   value === null || value === undefined ? null : String(value);
 
@@ -368,6 +377,32 @@ export class FlagsmithAdmin {
           : asString(value),
       updatedAt: state.updated_at ?? null,
     };
+  }
+
+  /** An identity's traits as Flagsmith stores them, or null if Flagsmith has never seen it. */
+  async listTraits(identifier: string): Promise<Record<string, string | number | boolean> | null> {
+    const identityId = await this.findIdentity(identifier);
+    if (identityId === null) return null;
+    const data = unwrap(
+      "list traits",
+      await this.api.GET(
+        "/api/v1/environments/{environment_api_key}/identities/{identity_pk}/traits/",
+        { params: { path: { ...this.env, identity_pk: identityId } } } as never,
+      ),
+    ) as unknown as { results: RawTrait[] } | RawTrait[];
+    const traits: Record<string, string | number | boolean> = {};
+    for (const trait of Array.isArray(data) ? data : data.results) {
+      const value =
+        trait.value_type === "int"
+          ? trait.integer_value
+          : trait.value_type === "float"
+            ? trait.float_value
+            : trait.value_type === "bool"
+              ? trait.boolean_value
+              : trait.string_value;
+      if (value !== null && value !== undefined) traits[trait.trait_key] = value;
+    }
+    return traits;
   }
 
   /** Removes one identity override. Returns false if there was none (already removed). */

@@ -142,6 +142,7 @@ describe("identity", () => {
       owner: "Aryan",
       repo: "acme/rental",
       sessionId: "s",
+      host: "mac",
     });
     expect(
       resolveAgent({
@@ -151,6 +152,12 @@ describe("identity", () => {
         git: () => undefined,
         env: { USER: "aryan" },
       }),
-    ).toEqual({ id: "codex@ci", tool: "codex", owner: "aryan", repo: "rental" });
+    ).toEqual({
+      id: "codex@ci",
+      tool: "codex",
+      owner: "aryan",
+      repo: "rental",
+      host: shortHostname(),
+    });
   });
 });

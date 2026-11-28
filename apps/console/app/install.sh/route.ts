@@ -42,7 +42,7 @@ export function GET(request: Request) {
 const script = (appUrl: string, gatewayUrl: string) => String.raw`#!/bin/sh
 # Leash installer, served by the Leash console at ${appUrl}/install.sh
 #
-#   curl -fsSL ${appUrl}/install.sh | sh -s -- --token lsh_... [--agent <agent|all>] [--project <dir>]
+#   curl -fsSL ${appUrl}/install.sh | sh -s -- --token lsh_... [--agent <agent|all>] [--project <dir>] [--capture-prompts]
 #
 # 1. downloads the leash binary for this OS and CPU to ~/.leash/bin/leash and checks its sha256
 # 2. checks the token with the Leash gateway, then writes ~/.leash/config.json (mode 600)
@@ -60,7 +60,9 @@ if [ -t 1 ] && [ -z "$NO_COLOR" ]; then
 else
   B=''; D=''; R=''; G=''; N=''
 fi
-ok() { printf '%s✓%s %s\n' "$G" "$N" "$*"; }
+# UTF-8 bytes, so this script stays ASCII whatever serves or transpiles it.
+CHECK=$(printf '\342\234\223'); ARROW=$(printf '\342\206\222'); DOT=$(printf '\302\267')
+ok() { printf '%s%s%s %s\n' "$G" "$CHECK" "$N" "$*"; }
 say() { printf '%s  %s%s\n' "$D" "$*" "$N"; }
 fail() { printf '%sleash install: %s%s\n' "$R" "$*" "$N" >&2; exit 1; }
 
@@ -74,15 +76,18 @@ Install Leash: every dangerous AI-agent action goes through your team's Flagsmit
   --agent <name>     claude-code, cursor, codex, gemini, copilot, opencode or all
                      (several with commas). Default: every agent found on this machine.
   --project <dir>    hook that project's agent config instead of your user config.
+  --capture-prompts  also send your prompts (up to 2,000 chars each) to the session timeline.
+                     Off by default; re-run without it to stop.
   --gateway <url>    the Leash gateway hooks call. Default: $LEASH_GATEWAY_URL
 
 macOS or Linux. Installs ~/.leash/bin/leash. Undo: ~/.leash/bin/leash uninstall
 EOF
 }
 
-token=''; agent=''; project=''
+token=''; agent=''; project=''; prompts=''
 while [ $# -gt 0 ]; do
   case "$1" in
+    --capture-prompts) prompts=--capture-prompts; shift; continue ;;
     --token|--agent|--project|--gateway)
       [ $# -ge 2 ] || fail "$1 needs a value"
       opt=$1; val=$2; shift 2 ;;
@@ -156,7 +161,7 @@ else
   fail "sha256sum or shasum is needed to verify the download."
 fi
 
-printf '%sLeash%s installer %s· %s · %s-%s%s\n' "$B" "$N" "$D" "$LEASH_APP_URL" "$os" "$arch" "$N"
+printf '%sLeash%s installer %s%s %s %s %s-%s%s\n' "$B" "$N" "$D" "$DOT" "$LEASH_APP_URL" "$DOT" "$os" "$arch" "$N"
 
 # 1. The binary, verified against the manifest.
 manifest=$(curl -fsSL "$LEASH_APP_URL/cli/manifest.json" 2>/dev/null) ||
@@ -185,7 +190,7 @@ else
   fi
   mv -f "$tmp" "$bin"
   trap - EXIT
-  ok "leash $version → $bin (sha256 verified)"
+  ok "leash $version $ARROW $bin (sha256 verified)"
 fi
 "$bin" version >/dev/null 2>&1 || fail "$bin doesn't run on this machine."
 
@@ -207,17 +212,17 @@ if [ -f "$cfg" ] && cmp -s "$cfg.tmp" "$cfg"; then
   ok "config $cfg is current"
 else
   mv -f "$cfg.tmp" "$cfg"
-  ok "config → $cfg (mode 600)"
+  ok "config $ARROW $cfg (mode 600)"
 fi
 
 # 3. The hooks. The binary knows every agent's config format and leaves other entries alone.
 printf '\n'
 if [ -z "$agents" ]; then
-  "$bin" install detected "$@" ||
+  "$bin" install detected "$@" $prompts ||
     fail "found no agent to put on a Leash (looked for Claude Code, Cursor, Codex, Gemini CLI, Copilot CLI, OpenCode). Name one: --agent claude-code"
 else
   # shellcheck disable=SC2086
-  "$bin" install $agents "$@" || fail "installing the hooks failed (see above)."
+  "$bin" install $agents "$@" $prompts || fail "installing the hooks failed (see above)."
 fi
 
 # 4. Check it all from the binary's point of view.

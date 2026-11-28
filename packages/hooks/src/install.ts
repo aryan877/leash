@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { dirname, join, resolve } from "node:path";
 // Embedded as text, so the compiled binary can install the plugin without the repo next to it.
 import openCodePlugin from "../opencode/leash.ts" with { type: "text" };
-import type { HookName } from "./agents";
+import { agents, type HookName, type LifecycleKind } from "./agents";
 import { COMPILED, leashHome, samePath } from "./config";
 
 export const CLI_PATH = resolve(import.meta.dir, "cli.ts");
@@ -39,6 +39,8 @@ export interface InstallOptions {
   home?: string;
   /** For CODEX_HOME, COPILOT_HOME and XDG_CONFIG_HOME in user-level installs. */
   env?: Record<string, string | undefined>;
+  /** Opt-in: also send the user's prompts (up to 2,000 chars) to the session timeline. */
+  capturePrompts?: boolean;
 }
 
 /**
@@ -54,14 +56,18 @@ export function launcher(execPath: string = process.execPath, compiled: boolean 
 const shellQuote = (s: string): string =>
   /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
 
-/** Shell-form command, so it works in every agent that runs hook commands through a shell. */
+/**
+ * Shell-form command, so it works in every agent that runs hook commands through a shell.
+ * Lifecycle hooks name their event, so they never fail closed even on a payload Leash can't read.
+ */
 export function hookCommand(
   agent: HookName,
   bunPath: string,
   cliPath: string | null = CLI_PATH,
+  event?: string,
 ): string {
   const argv = cliPath === null ? [bunPath] : [bunPath, cliPath];
-  return `${argv.map(shellQuote).join(" ")} hook ${agent}`;
+  return `${argv.map(shellQuote).join(" ")} hook ${agent}${event ? ` --event ${event}` : ""}`;
 }
 
 type Json = Record<string, unknown>;
@@ -142,15 +148,68 @@ function upsertFlat(file: Json, event: string, entry: Json, mine: (h: Json) => b
   return { ...file, version: file.version ?? 1, hooks: { ...hooks, [event]: next } };
 }
 
+/** Removes Leash's handlers from one event only. */
+function dropEvent(file: Json, event: string, mine: (h: Json) => boolean): Json {
+  const hooks = (file.hooks ?? {}) as Json;
+  if (!Array.isArray(hooks[event])) return file;
+  const { [event]: entries, ...others } = hooks;
+  const kept = (withoutLeash({ hooks: { [event]: entries } }, mine).hooks ?? {}) as Json;
+  return { ...file, hooks: { ...others, ...kept } };
+}
+
+/**
+ * Session start/end (always) and prompt submit (only with capturePrompts) for the session
+ * timeline, where the agent's docs define them. Without capturePrompts, an earlier prompt hook goes.
+ */
+function withLifecycle(
+  agent: HookName,
+  file: Json,
+  o: InstallOptions,
+  shape: "group" | "flat",
+  handler: (event: string, kind: LifecycleKind) => Json,
+): Json {
+  const events = agents[agent].lifecycle;
+  if (!events) return file;
+  const mine = isLeash(agent);
+  let next = file;
+  for (const kind of ["session_start", "session_end", "prompt"] as const) {
+    const event = events[kind];
+    if (kind === "prompt" && !o.capturePrompts) {
+      next = dropEvent(next, event, mine);
+      continue;
+    }
+    const entry = handler(event, kind);
+    next =
+      shape === "group"
+        ? upsertGroup(next, event, { hooks: [entry] }, mine)
+        : upsertFlat(next, event, entry, mine);
+  }
+  return next;
+}
+
+/** A lifecycle hook's command: the same leash, told which event it is. */
+const eventCommand = (agent: HookName, o: InstallOptions, event: string) =>
+  hookCommand(agent, o.bunPath, o.cliPath, event);
+
 function noted(
   result: Omit<InstallResult, "notes">,
   label: string,
   extra: string[] = [],
+  o?: InstallOptions,
+  agent?: HookName,
 ): InstallResult {
   const head = result.changed
     ? `${result.created ? "created" : "updated"} ${result.path} with the Leash ${label} hook`
     : `${result.path} already has the current Leash ${label} hook; nothing changed`;
-  return { ...result, notes: [head, ...extra] };
+  const events = agent ? agents[agent].lifecycle : undefined;
+  const timeline = events
+    ? [
+        o?.capturePrompts
+          ? `session start/end and prompts (${events.prompt}, up to 2,000 chars) go to the Leash timeline`
+          : "session start/end go to the Leash timeline; prompts aren't sent (opt in: --capture-prompts)",
+      ]
+    : [];
+  return { ...result, notes: [head, ...timeline, ...extra] };
 }
 
 export function configPath(agent: HookName, projectDir: string): string {
@@ -207,14 +266,26 @@ export function installClaudeCode(o: InstallOptions): InstallResult {
     statusMessage: STATUS,
   };
   const r = editJson(target("claude-code", o), (s) =>
-    upsertGroup(
-      s,
-      "PreToolUse",
-      { matcher: CLAUDE_CODE_MATCHER, hooks: [handler] },
-      isLeash("claude-code"),
+    withLifecycle(
+      "claude-code",
+      upsertGroup(
+        s,
+        "PreToolUse",
+        { matcher: CLAUDE_CODE_MATCHER, hooks: [handler] },
+        isLeash("claude-code"),
+      ),
+      o,
+      "group",
+      // `async` runs them in the background: a session or prompt never waits on Leash.
+      // SessionEnd stays synchronous inside Claude Code's 1.5 s exit budget (we take ~30 ms).
+      (event, kind) => ({
+        type: "command",
+        command: eventCommand("claude-code", o, event),
+        ...(kind === "session_end" ? {} : { timeout: 10, async: true }),
+      }),
     ),
   );
-  return noted(r, "PreToolUse");
+  return noted(r, "PreToolUse", [], o, "claude-code");
 }
 
 /** Codex: `.codex/hooks.json` PreToolUse (https://learn.chatgpt.com/codex/hooks). */
@@ -226,7 +297,13 @@ export function installCodex(o: InstallOptions): InstallResult {
     statusMessage: STATUS,
   };
   const r = editJson(target("codex", o), (s) =>
-    upsertGroup(s, "PreToolUse", { matcher: CODEX_MATCHER, hooks: [handler] }, isLeash("codex")),
+    withLifecycle(
+      "codex",
+      upsertGroup(s, "PreToolUse", { matcher: CODEX_MATCHER, hooks: [handler] }, isLeash("codex")),
+      o,
+      "group",
+      (event) => ({ type: "command", command: eventCommand("codex", o, event), timeout: 10 }),
+    ),
   );
   return noted(
     r,
@@ -237,6 +314,8 @@ export function installCodex(o: InstallOptions): InstallResult {
           "Codex loads project hooks only in a trusted project, after you trust them in /hooks",
           "(or per run with --dangerously-bypass-hook-trust, for automation that vets hooks itself).",
         ],
+    o,
+    "codex",
   );
 }
 
@@ -250,7 +329,23 @@ export function installGemini(o: InstallOptions): InstallResult {
     description: "Leash: risky actions need a Flagsmith switch or a human",
   };
   const r = editJson(target("gemini", o), (s) =>
-    upsertGroup(s, "BeforeTool", { matcher: GEMINI_MATCHER, hooks: [handler] }, isLeash("gemini")),
+    withLifecycle(
+      "gemini",
+      upsertGroup(
+        s,
+        "BeforeTool",
+        { matcher: GEMINI_MATCHER, hooks: [handler] },
+        isLeash("gemini"),
+      ),
+      o,
+      "group",
+      (event) => ({
+        name: "leash",
+        type: "command",
+        command: eventCommand("gemini", o, event),
+        timeout: 10_000,
+      }),
+    ),
   );
   return noted(
     r,
@@ -258,6 +353,8 @@ export function installGemini(o: InstallOptions): InstallResult {
     o.home
       ? []
       : ["Gemini CLI fingerprints project hooks: approve the 'leash' hook the first time it asks."],
+    o,
+    "gemini",
   );
 }
 
@@ -270,7 +367,13 @@ export function installCopilot(o: InstallOptions): InstallResult {
     timeoutSec: o.timeoutSeconds,
   };
   const r = editJson(target("copilot", o), (s) =>
-    upsertFlat(s, "preToolUse", entry, isLeash("copilot")),
+    withLifecycle(
+      "copilot",
+      upsertFlat(s, "preToolUse", entry, isLeash("copilot")),
+      o,
+      "flat",
+      (event) => ({ type: "command", bash: eventCommand("copilot", o, event), timeoutSec: 10 }),
+    ),
   );
   const extra: string[] = [];
   // Copilot reads the repository's .claude/settings.json, not the user's.
@@ -280,7 +383,7 @@ export function installCopilot(o: InstallOptions): InstallResult {
       "Copilot CLI also runs hooks from .claude/settings.json, so with both installed it checks each call twice.",
     );
   }
-  return noted(r, "preToolUse", extra);
+  return noted(r, "preToolUse", extra, o, "copilot");
 }
 
 /**
@@ -295,12 +398,19 @@ export function installCursor(o: InstallOptions): InstallResult {
     let next = upsertFlat(s, "beforeShellExecution", base, mine);
     next = upsertFlat(next, "beforeMCPExecution", base, mine);
     next = upsertFlat(next, "beforeReadFile", base, mine);
-    return upsertFlat(next, "preToolUse", { ...base, matcher: "Write|Delete" }, mine);
+    next = upsertFlat(next, "preToolUse", { ...base, matcher: "Write|Delete" }, mine);
+    // No failClosed here: these only report, and must never block a session or a prompt.
+    return withLifecycle("cursor", next, o, "flat", (event) => ({
+      command: eventCommand("cursor", o, event),
+      timeout: 10,
+    }));
   });
   return noted(
     r,
     "beforeShellExecution/beforeMCPExecution/beforeReadFile/preToolUse",
     o.home ? [] : ["Cursor runs project hooks in trusted workspaces."],
+    o,
+    "cursor",
   );
 }
 
@@ -342,6 +452,32 @@ export const installers: Record<HookName, (o: InstallOptions) => InstallResult> 
   opencode: installOpenCode,
 };
 
+/** Each agent's pre-tool event, the one that decides (OpenCode's plugin has none). */
+const GATE_EVENTS: Record<HookName, string> = {
+  "claude-code": "PreToolUse",
+  codex: "PreToolUse",
+  gemini: "BeforeTool",
+  copilot: "preToolUse",
+  cursor: "beforeShellExecution",
+  opencode: "",
+};
+
+/** Whether the agent's own prompt hook from Leash is installed (opt-in prompt capture). */
+export function capturesPrompts(agent: HookName, path: string): boolean {
+  const event = agents[agent].lifecycle?.prompt;
+  if (!event || !existsSync(path)) return false;
+  try {
+    const entries = (JSON.parse(readFileSync(path, "utf8")) as { hooks?: Json }).hooks?.[event];
+    if (!Array.isArray(entries)) return false;
+    const mine = isLeash(agent);
+    return (entries as Json[]).some((e) =>
+      Array.isArray(e.hooks) ? (e.hooks as Json[]).some(mine) : mine(e),
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Whether the agent's project config already has a Leash hook. */
 export function isInstalled(agent: HookName, projectDir: string): boolean {
   return installedCommand(agent, configPath(agent, projectDir)) !== undefined;
@@ -368,7 +504,15 @@ export function installedCommand(agent: HookName, path: string): string | undefi
   }
   const mine = isLeash(agent);
   const hooks = (json as { hooks?: Record<string, unknown> } | null)?.hooks ?? {};
-  for (const entries of Object.values(hooks)) {
+  // The gate (the pre-tool event) first; lifecycle hooks carry an --event suffix.
+  const gate = GATE_EVENTS[agent];
+  const ordered = [
+    hooks[gate],
+    ...Object.entries(hooks)
+      .filter(([e]) => e !== gate)
+      .map(([, v]) => v),
+  ];
+  for (const entries of ordered) {
     if (!Array.isArray(entries)) continue;
     for (const entry of entries as Json[]) {
       const handlers = Array.isArray(entry.hooks) ? (entry.hooks as Json[]) : [entry];

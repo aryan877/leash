@@ -59,7 +59,13 @@ describe("leash hook claude-code", () => {
     );
     const body = JSON.parse(String(call?.init?.body));
     expect(body).toEqual({
-      agent: { id: "claude-code@test", tool: "claude-code", repo: "repo", sessionId: "sess-1" },
+      agent: {
+        id: "claude-code@test",
+        tool: "claude-code",
+        repo: "repo",
+        sessionId: "sess-1",
+        host: "test",
+      },
       action: {
         kind: "shell",
         toolName: "Bash",

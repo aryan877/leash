@@ -2,9 +2,9 @@
 /**
  * leash: put every dangerous AI-agent power behind a Flagsmith switch. Run `leash help`.
  */
-import { realpathSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { relative, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import {
   type ActionInput,
   CapabilityIdSchema,
@@ -13,6 +13,7 @@ import {
   type Finding,
   type KillSwitch,
 } from "@leash/core";
+import { activityOff, flush, spoolDir } from "./activity";
 import { agents, type HookName, hookNames, isHookName } from "./agents";
 import { c } from "./ansi";
 import {
@@ -42,6 +43,7 @@ import { runHook } from "./hook";
 import { resolveAgent, shortHostname } from "./identity";
 import {
   CLI_PATH,
+  capturesPrompts,
   configPath,
   hookCommand,
   type InstallResult,
@@ -57,7 +59,15 @@ interface Args {
   flags: Record<string, string | true>;
 }
 
-const BOOLEAN_FLAGS = new Set(["global", "json", "help", "yes", "version"]);
+const BOOLEAN_FLAGS = new Set([
+  "global",
+  "json",
+  "help",
+  "yes",
+  "version",
+  "quiet",
+  "capture-prompts",
+]);
 
 export function parseArgs(argv: string[]): Args {
   const positionals: string[] = [];
@@ -91,8 +101,8 @@ export function parseArgs(argv: string[]): Args {
 const AGENTS = hookNames.join("|");
 const USAGE = `${c.bold("leash")} — every dangerous agent power behind a Flagsmith switch
 
-  leash hook <agent>                   the agent's pre-tool hook (JSON on stdin)
-  leash install <agent>... [--project <dir>]  agent: ${AGENTS}
+  leash hook <agent> [--event <name>]  the agent's hook (JSON on stdin); --event: lifecycle hooks
+  leash install <agent>... [--project <dir>] [--capture-prompts]  agent: ${AGENTS}
   leash install <agent> --global              user-level config, e.g. ~/.claude/settings.json
   leash install detected [--global | --project <dir>]   every agent this machine (or repo) uses
   leash uninstall [--agent <agent|all>] [--global | --project <dir>]   only Leash's own entries
@@ -100,6 +110,7 @@ const USAGE = `${c.bold("leash")} — every dangerous agent power behind a Flags
   leash detect [--global | --project <dir>] [--json]   which agents are used, and hooked
   leash doctor [--project <dir>] [--json]     gateway, token, hooks per agent
   leash whoami [--json]                which organisation this token belongs to
+  leash flush [--json]                 send the spooled session activity now (~/.leash/spool)
   leash version
   leash setup plan|apply|verify [--json] [--yes] [--flagsmith-project <id>] [--flagsmith-environment <key>]
   leash check "<command>" [--read <path>] [--write <path>] [--fetch <url>] [--json]
@@ -112,7 +123,10 @@ is set 30 s longer. Agents without an "ask" (Codex, Gemini, Cursor reads/writes,
 allow or deny once the human answers in the console.
 Config: env (LEASH_GATEWAY_URL, LEASH_TOKEN, LEASH_APP_URL, LEASH_APPROVAL_TIMEOUT_SECONDS,
 LEASH_AGENT_ID), then the project's .leash/config.json, then ~/.leash/config.json (written by the
-installer), then, running from source only, .env.local (the project's, then the leash repo's).`;
+installer), then, running from source only, .env.local (the project's, then the leash repo's).
+Session timeline: ordinary calls Leash allows locally, plus session start/end, are spooled to
+~/.leash/spool and sent to the gateway in the background (the agent never waits). Prompts are sent
+only if you install with --capture-prompts (up to 2,000 chars each). LEASH_ACTIVITY=off stops it all.`;
 
 class UsageError extends Error {}
 
@@ -226,6 +240,7 @@ async function cmdInstall(args: Args): Promise<number> {
     ...launcher(),
     timeoutSeconds: config.approvalTimeoutSeconds + 30,
     ...(home ? { home } : {}),
+    capturePrompts: Boolean(args.flags["capture-prompts"]),
   };
   let installed: HookName[];
   if (isHookName(target)) {
@@ -485,6 +500,52 @@ async function cmdWhoami(args: Args): Promise<number> {
   return 0;
 }
 
+/** What's waiting in the activity spool, for doctor. */
+function spoolStatus() {
+  const dir = spoolDir();
+  let waiting = 0;
+  let backoff = false;
+  try {
+    for (const name of readdirSync(dir)) {
+      if (name === "flush.lock") {
+        backoff = Date.now() - statSync(join(dir, name)).mtimeMs < 30_000;
+      } else if (name.endsWith(".jsonl")) {
+        waiting += readFileSync(join(dir, name), "utf8").split("\n").filter(Boolean).length;
+      }
+    }
+  } catch {
+    // No spool yet.
+  }
+  return { dir, waiting, backoff, off: activityOff(process.env) };
+}
+
+/**
+ * `leash flush`: sends the spooled activity. Hooks start it detached with --quiet (it lingers a
+ * moment for late lines); by hand it takes over a dead flusher's lock and reports what happened.
+ */
+async function cmdFlush(args: Args): Promise<number> {
+  const background = Boolean(args.flags.quiet);
+  const result = await flush({ force: !background, linger: background });
+  if (background) return 0;
+  if (args.flags.json) {
+    await asJson(result);
+    return result.kept > 0 ? 1 : 0;
+  }
+  if (result.busy) {
+    await writeOut(`${c.dim("•")} another leash flush is running; it will send what's spooled`);
+    return 0;
+  }
+  const parts = [
+    `${result.sent} sent${result.requests ? ` in ${result.requests} request${result.requests === 1 ? "" : "s"}` : ""}`,
+    ...(result.kept ? [c.amber(`${result.kept} kept for later`)] : []),
+    ...(result.dropped ? [c.dim(`${result.dropped} dropped`)] : []),
+  ];
+  await writeOut(
+    `${result.kept ? c.amber("•") : c.green("✓")} activity: ${parts.join(" · ")}${result.error ? c.dim(` (${result.error})`) : ""}`,
+  );
+  return result.kept > 0 ? 1 : 0;
+}
+
 /** Hooks per agent, user-level and (when given or not the home folder) the project's. */
 function hookReport(project: string | undefined) {
   const expected = launcher();
@@ -494,6 +555,7 @@ function hookReport(project: string | undefined) {
     path: string;
     command?: string;
     current: boolean;
+    prompts: boolean;
   }[] = [];
   for (const agent of hookNames) {
     const user = userConfigPath(agent, homedir());
@@ -504,7 +566,8 @@ function hookReport(project: string | undefined) {
       const command = installedCommand(agent, path);
       const want = hookCommand(agent, expected.bunPath, expected.cliPath);
       const current = command === want;
-      rows.push({ agent, scope, path, ...(command ? { command } : {}), current });
+      const prompts = capturesPrompts(agent, path);
+      rows.push({ agent, scope, path, ...(command ? { command } : {}), current, prompts });
     }
   }
   return rows;
@@ -526,6 +589,7 @@ async function cmdDoctor(args: Args): Promise<number> {
     identify(config, gateway),
   ]);
   const hooks = hookReport(project);
+  const spooled = spoolStatus();
   const hooked = hooks.filter((h) => h.command);
   const hookedAgents = new Set(hooked.map((h) => h.agent)).size;
   const ok = health.ok && who.ok && hooked.length > 0;
@@ -539,6 +603,7 @@ async function cmdDoctor(args: Args): Promise<number> {
       gateway: health.ok ? health.h : { ok: false, error: health.error },
       whoami: who.ok ? who.me : { error: who.error },
       hooks,
+      activity: spooled,
     });
     return ok ? 0 : 1;
   }
@@ -562,6 +627,11 @@ async function cmdDoctor(args: Args): Promise<number> {
         : c.red(who.error)
     }`,
     `${mark(hooked.length > 0)} ${"hooks".padEnd(9)} ${hooked.length > 0 ? `${hookedAgents} agent${hookedAgents === 1 ? "" : "s"} on a Leash` : c.red("none installed: leash install <agent> --global")}`,
+    `${c.dim("•")} ${"activity".padEnd(9)} ${
+      spooled.off
+        ? c.dim("off (LEASH_ACTIVITY=off)")
+        : `${spooled.waiting} waiting to send ${c.dim(`· ${tidy(spooled.dir)}${spooled.backoff ? " · backing off after a failed send; leash flush retries now" : ""}`)}`
+    }`,
   ];
   for (const h of hooks) {
     if (!h.command && h.scope === "project") continue;
@@ -572,8 +642,9 @@ async function cmdDoctor(args: Args): Promise<number> {
         : c.amber(
             `runs ${h.command.replace(/ hook \S+$/, "")}; re-run leash install ${h.agent}${h.scope === "user" ? " --global" : ""}`,
           );
+    const prompts = h.prompts ? c.amber(" · prompts captured") : "";
     lines.push(
-      `    ${agents[h.agent].label.padEnd(12)} ${h.scope.padEnd(7)} ${state}  ${c.dim(tidy(h.path))}`,
+      `    ${agents[h.agent].label.padEnd(12)} ${h.scope.padEnd(7)} ${state}${prompts}  ${c.dim(tidy(h.path))}`,
     );
   }
   await writeOut(lines.join("\n"));
@@ -801,12 +872,23 @@ export async function main(argv: string[]): Promise<number> {
   switch (command) {
     case "hook": {
       const which = rest[0];
-      if (!isHookName(which)) throw new UsageError(`usage: leash hook <${AGENTS}>`);
-      const result = await runHook(which, await Bun.stdin.text());
+      if (!isHookName(which))
+        throw new UsageError(`usage: leash hook <${AGENTS}> [--event <name>]`);
+      const event = flag(sub, "event");
+      let result: Awaited<ReturnType<typeof runHook>>;
+      try {
+        result = await runHook(which, await Bun.stdin.text(), {}, event);
+      } catch (error) {
+        // A lifecycle hook only reports, so it must never block a session or a prompt.
+        if (event) return 0;
+        throw error;
+      }
       if (result.stderr) process.stderr.write(`${result.stderr}\n`);
       await writeOut(result.stdout);
       return result.exitCode;
     }
+    case "flush":
+      return cmdFlush(sub);
     case "install":
       return cmdInstall(sub);
     case "uninstall":
