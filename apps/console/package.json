@@ -25,7 +25,8 @@
     "@leash/email": "workspace:*",
     "better-auth": "1.7.28",
     "sonner": "2.0.8",
-    "zod": "4.6.7"
+    "zod": "4.6.7",
+    "@leash/icons": "workspace:*"
   },
   "devDependencies": {
     "@types/react": "19.3.3",

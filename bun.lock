@@ -17,6 +17,7 @@
         "@leash/core": "workspace:*",
         "@leash/database": "workspace:*",
         "@leash/email": "workspace:*",
+        "@leash/icons": "workspace:*",
         "@leash/ui": "workspace:*",
         "better-auth": "1.7.28",
         "clsx": "2.1.1",
@@ -112,9 +113,19 @@
         "zod": "4.6.7",
       },
     },
+    "packages/icons": {
+      "name": "@leash/icons",
+      "devDependencies": {
+        "@types/react": "19.3.3",
+      },
+      "peerDependencies": {
+        "react": "19.3.1",
+      },
+    },
     "packages/ui": {
       "name": "@leash/ui",
       "dependencies": {
+        "@leash/icons": "workspace:*",
         "@radix-ui/react-slot": "1.5.0",
         "class-variance-authority": "0.7.1",
         "clsx": "2.1.1",
@@ -319,6 +330,8 @@
     "@leash/gateway": ["@leash/gateway@workspace:apps/gateway"],
 
     "@leash/hooks": ["@leash/hooks@workspace:packages/hooks"],
+
+    "@leash/icons": ["@leash/icons@workspace:packages/icons"],
 
     "@leash/ui": ["@leash/ui@workspace:packages/ui"],
 
