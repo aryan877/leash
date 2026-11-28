@@ -37,7 +37,11 @@ export function upstreamHeaders(req: Request, caller: Caller) {
     const value = req.headers.get(name);
     if (value) headers.set(name, value);
   }
-  headers.set("authorization", `Bearer ${process.env.LEASH_INTERNAL_TOKEN ?? ""}`);
+  const token = process.env.LEASH_INTERNAL_TOKEN;
+  // Without it the gateway would see an anonymous caller; refuse instead of downgrading.
+  if (!token)
+    throw new Error("LEASH_INTERNAL_TOKEN is not set; the console can't talk to the gateway.");
+  headers.set("authorization", `Bearer ${token}`);
   headers.set("x-leash-org-id", caller.organizationId);
   headers.set("x-leash-user-id", caller.userId);
   headers.set("x-leash-role", caller.role);

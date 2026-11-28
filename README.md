@@ -105,8 +105,15 @@ All six adapters plug into each agent's **official** pre-execution hook:
 - **Roles:** owner, admin, approver and member. Approvals go to approvers, and whoever answers first wins. Members can watch but not approve.
 - **Agent tokens** per machine or CI runner, shown once and stored hashed. **A token can ask but never answer**, so an agent
   can't approve its own request.
-- **Policies editor:** change ask/deny, maximum grant time and default on/off per power. The change is written straight to Flagsmith.
-- **App shell:** a live session sidebar (Waiting on you, Running, Quiet), a session timeline with inline approvals, a Flagsmith inspector (every power's state and *why*), an Inbox, a ⌘K palette and full keyboard control (A approve, D deny, J/K move, S stop).
+- **Rules:** one switch per power, **Allow · Ask · Block**, plus how long an approval lasts. Each change is written
+  straight to Flagsmith (Allow is the flag on; Ask and Block are the flag off with its remote-config mode), and live
+  grants show up as exceptions you can revoke.
+- **Inbox:** requests waiting on you with the exact command and a countdown, and when nobody is waiting, what Leash
+  caught recently. **Activity:** every risky attempt and how it ended (blocked, approved by whom, timed out), plus
+  every grant, kill-switch flip and change made in Flagsmith.
+- **App shell:** a live session sidebar (Waiting on you, Working now, Earlier), a session timeline where each request
+  reads as one story (asked → answered → what the agent got), a Flagsmith inspector (every power's state and *why*),
+  a ⌘K palette and full keyboard control (A approve, D deny, J/K move, S stop, G then I/A/R/E to jump).
 - **Our own icon library** (`@leash/icons`): 99 UI icons and hand-drawn marks for every agent, with zero dependencies.
 - **Teams are isolated:** each organisation gets its own Flagsmith project.
 
@@ -139,7 +146,7 @@ and set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` in `.env.local`. Google wo
 
 ### Put an agent on a Leash
 
-Create a token under **Agent tokens**, then on each machine run:
+Create a token under **Settings → Install & tokens**, then on each machine run:
 
 ```bash
 curl -fsSL http://localhost:5190/install.sh | sh -s -- --token lsh_… --agent claude-code
@@ -166,7 +173,7 @@ bun demo/run-scenarios.ts               # the 9-second wipe, a Railway volume de
 
 ```
 apps/
-  console/     Next.js 16 web platform: auth, orgs, onboarding, approvals, policies, audit
+  console/     Next.js 16 web platform: auth, orgs, onboarding, Inbox, Activity, Rules, Experiment
   gateway/     Hono on Bun: the agent API (/v1/decide) and the org-scoped admin API
 packages/
   core/        contracts (zod), capability catalogue, classify(): about 100 rules, 396 tests
@@ -191,7 +198,7 @@ Postgres · Hono · Flagsmith v2.294 (self-hosted) · React Email · TypeScript 
   Pair it with least-privilege credentials.
 - **Rules, not judgement.** The classifier is deliberately deterministic. New kinds of disaster need new rules (a PR away).
 - **Fail-closed on critical findings,** and fall back to the agent's own prompt for high-severity ones when Leash is unreachable.
-- **Tokens can't approve.** Approvals, grants, policies and turning the kill switch off need a signed-in person with the right role.
+- **Tokens can't approve.** Approvals, grants, rules and turning the kill switch off need a signed-in person with the right role.
 - Some Flagsmith features (change requests, scheduled changes, real-time SSE) need a paid plan, so Leash implements
   approvals and expiry itself on top of identity overrides.
 

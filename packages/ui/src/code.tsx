@@ -86,13 +86,19 @@ export function HighlightedText({
       segments.unshift({ text: "…", hit: false });
     }
   }
+  // Segments are positional: each one is keyed by where it starts in the text.
+  let start = 0;
+  const keyed = segments.map((s) => {
+    const at = start;
+    start += s.text.length;
+    return { ...s, at };
+  });
   return (
     <span className={className}>
-      {segments.map((s, i) =>
+      {keyed.map((s) =>
         s.hit ? (
-          // biome-ignore lint/suspicious/noArrayIndexKey: segments are positional
           <mark
-            key={i}
+            key={s.at}
             className={cn(
               "rounded-[3px] px-px box-decoration-clone",
               // Short fragments never split mid-flag (e.g. a lone "-" before "-shadow-…").
@@ -103,8 +109,7 @@ export function HighlightedText({
             {s.text}
           </mark>
         ) : (
-          // biome-ignore lint/suspicious/noArrayIndexKey: segments are positional
-          <span key={i}>{s.text}</span>
+          <span key={s.at}>{s.text}</span>
         ),
       )}
     </span>

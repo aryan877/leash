@@ -63,15 +63,15 @@ function RecentStats() {
     (i) => i.outcome === "blocked" || i.outcome === "denied" || i.outcome === "expired",
   ).length;
   const approved = today.filter((i) => i.outcome === "approved").length;
-  const checked = (sessions ?? [])
-    .filter((s) => isRecent(s.lastActivityAt))
-    .reduce((n, s) => n + s.counts.actions, 0);
+  const agents = new Set(
+    (sessions ?? []).filter((s) => isRecent(s.lastActivityAt)).map((s) => s.agent.id),
+  ).size;
   return (
     <div className="grid grid-cols-2 gap-4 rounded-xl bg-panel px-5 py-4 shadow-[inset_0_0_0_1px_var(--ds-gray-400)] sm:grid-cols-4">
       <Stat label="waiting on you" value={pending.length} tone="text-waiting" />
       <Stat label="stopped · 24h" value={stopped} tone="text-blocked" href={href("/activity")} />
       <Stat label="approved · 24h" value={approved} tone="text-allowed" href={href("/activity")} />
-      <Stat label="actions checked · 24h" value={checked} />
+      <Stat label="agents active · 24h" value={agents} />
     </div>
   );
 }
