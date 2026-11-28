@@ -10,6 +10,24 @@ loadRootEnv();
 export const appUrl = () =>
   (process.env.LEASH_APP_URL ?? "http://localhost:5190").replace(/\/+$/, "");
 
+/** Social sign-in providers that have credentials configured. Each shows a button in the UI. */
+export type SocialProvider = "github" | "google";
+
+function socialProviders() {
+  const env = process.env;
+  return {
+    ...(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET
+      ? { github: { clientId: env.GITHUB_CLIENT_ID, clientSecret: env.GITHUB_CLIENT_SECRET } }
+      : {}),
+    ...(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET
+      ? { google: { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET } }
+      : {}),
+  };
+}
+
+export const enabledProviders = (): SocialProvider[] =>
+  Object.keys(socialProviders()) as SocialProvider[];
+
 /** The org a new session opens in: the one the user joined first. */
 async function firstOrganizationId(userId: string) {
   const [row] = await db
@@ -38,6 +56,8 @@ export const auth = betterAuth({
   ...base,
   baseURL: appUrl(),
   secret: process.env.BETTER_AUTH_SECRET,
+  socialProviders: socialProviders(),
+  account: { accountLinking: { enabled: true, trustedProviders: ["github", "google"] } },
   trustedOrigins: [appUrl(), appUrl().replace("localhost", "127.0.0.1")],
   database: drizzleAdapter(db, {
     provider: "pg",

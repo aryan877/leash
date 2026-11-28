@@ -1,7 +1,8 @@
+import { enabledProviders } from "@leash/auth";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { SignUpForm } from "@/components/auth-forms";
+import { SignUpForm, SocialSignIn } from "@/components/auth-forms";
 import { AuthShell } from "@/components/auth-shell";
 import { getSession, homeFor } from "@/lib/server/session";
 
@@ -35,6 +36,7 @@ export default async function SignUp({
         </>
       }
     >
+      <SocialSignIn providers={enabledProviders()} next={safeNext(next)} />
       <SignUpForm next={safeNext(next)} email={email} />
     </AuthShell>
   );

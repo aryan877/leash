@@ -13,7 +13,9 @@ export {
   type Auth,
   appUrl,
   auth,
+  enabledProviders,
   membershipBySlug,
   organizationsOf,
   type Session,
+  type SocialProvider,
 } from "./server";
