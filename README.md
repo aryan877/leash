@@ -1,0 +1,200 @@
+<div align="center">
+
+<img src="docs/images/logo.svg" width="72" alt="Leash">
+
+# Leash
+
+### Feature flags for what your AI agents are allowed to do.
+
+Claude Code, Cursor, Codex, Gemini CLI, Copilot CLI and OpenCode can now run anything on your machine.
+Leash puts every dangerous power behind a **Flagsmith** switch. It's off by default, turned on for one agent for
+a few minutes when a human approves, switched off again by itself, and one kill switch stops every agent at once.
+
+[![Built on Flagsmith](https://img.shields.io/badge/built%20on-Flagsmith%20v2.294-6633ff?style=flat-square)](https://flagsmith.com)
+[![Toggle Wars 2026](https://img.shields.io/badge/Toggle%20Wars%202026-Track%2002%20·%20AI%20Agents%20and%20Feature%20Flags-111?style=flat-square)](https://www.wemakedevs.org/hackathons/flagsmith)
+[![Works with](https://img.shields.io/badge/works%20with-6%20coding%20agents-0a0a0a?style=flat-square)](#works-with-the-agents-you-already-use)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](#license)
+
+<img src="docs/images/approvals.png" width="900" alt="Leash approvals: Claude Code wants to run prisma migrate diff with production as the shadow database; approve for 5 or 15 minutes, or deny">
+
+</div>
+
+## The 9 seconds that started this
+
+> *"An AI coding agent (Cursor running Anthropic's flagship Claude Opus 4.6) deleted our production database and all
+> volume-level backups in a single API call to Railway. It took 9 seconds."*
+> Jer Crane, founder of PocketOS, April 2026 ([his write-up](https://www.reddit.com/r/ExperiencedFounders/comments/1sx8obj/); [973 upvotes on r/ClaudeAI](https://www.reddit.com/r/ClaudeAI/comments/1sxe7cf/))
+
+It keeps happening:
+- **Replit's agent** deleted SaaStr's production database during a code freeze (Jason Lemkin, July 2025).
+- **Claude Code** ran `prisma migrate diff` with production as its scratch database. Prisma wiped it, and
+  the agent reported *"no changes made, all read-only"*.
+- **Last week** (Nov 2026), new Claude Code issues report an autonomous task deleting user files (#111921), a
+  subagent deleting files with wildcards (#112007), and *"Opus 5.5 reads GitHub without permission"* (#112550).
+- In Claude Code's own tracker, **3,111** issue titles mention "permission", 174 say "without permission" and 153
+  say "data loss". Codex has 791 titles mentioning "approval".
+
+Every major agent now has an official "check before running" hook. But the rules live in local files on each laptop,
+with no central control, no temporary access, no "stop everyone" and no record of who allowed what.
+**That missing control centre is Leash, and Flagsmith is its brain.**
+
+## How it works
+
+```
+ your laptop / CI                                   team server
+ ────────────────                                   ─────────────────────────────────────────
+ Claude Code ─ PreToolUse ─┐
+ Cursor ── beforeShell ────┤                        Leash gateway ──── asks Flagsmith ────┐
+ Codex ─── PreToolUse ─────┤─▶ leash hook ─ risky ─▶  • kill switch on?                  │
+ Gemini ── BeforeTool ─────┤   ~2 ms, local rules     • cap_* on for THIS agent?         │
+ Copilot ─ preToolUse ─────┤   safe → allow now         (default · segment · override)   │
+ OpenCode ─ plugin ────────┘                          • ask → your team approves         │
+                                                        → 10-min identity override       │
+                                                        → removed at expiry              │
+                                                      • misbehaving agent → Feature Health
+                                                      • A/B test: earned autonomy        │
+                  Flagsmith dashboard flip ──── signed webhook ──▶ every agent, instantly ◀┘
+```
+
+1. **Normal work never waits.** Editing code, running tests and `git status` are allowed locally in about 2 ms, with no network call.
+2. **Risky actions are recognised by rules, not by an LLM.** About 100 rules come from real incidents: Prisma shadow
+   databases, Railway `volumeDelete`, `terraform destroy`, `.env | curl`, force-pushes, `rm -rf ~`. A prompt
+   injection can't argue with a regex, and the same command always gets the same answer.
+3. **Flagsmith decides.** Each power is a flag that's off by default. Trusted agents get some powers through a segment. A human's
+   "approve for 10 minutes" becomes a per-agent identity override, and Leash removes it when time's up.
+4. **Every answer has a name on it.** Approvals, denials, grants and kill-switch flips record which teammate did
+   it, and the agent is told why in plain words.
+5. **It fails closed.** If the gateway or Flagsmith is unreachable, critical actions are refused.
+
+## What Flagsmith does in Leash
+
+| Flagsmith feature | Used for |
+|---|---|
+| **Feature flags** | `cap_prod_db_write`, `cap_infra_destroy`, `cap_secrets_read`… one switch per dangerous power, off by default |
+| **Remote config** | each switch carries its rule: `{"mode": "ask" \| "deny", "maxGrantMinutes": 15}` |
+| **Identities + traits** | every agent is an identity (`claude-code@aryans-macbook`) with `tool`, `owner`, `repo` and `trust` traits |
+| **Segments** | `trusted-agents` (trust ≥ 2) get standing permissions |
+| **Identity overrides** | "Approve for 10 min" turns a power on for exactly one agent, and Leash removes the override at expiry |
+| **Kill switch flag** | `leash_kill_switch` refuses every risky action from every agent |
+| **Experimentation** | **Earned autonomy**: should agents read production without asking? Flagsmith splits sessions 50/50 and measures `human_interruptions` (goal), `critical_attempts` (guardrail) and `tasks_completed` with its Bayesian engine. The winner ships with one click. |
+| **Feature Health** | repeated critical attempts or a prompt-injection-shaped command mark that power **unhealthy in Flagsmith** |
+| **Webhooks** | a flip in the Flagsmith dashboard reaches the console and every agent instantly (HMAC-verified) |
+| **Evaluation reasons** (v2.294) | every decision says *why*: `segment trusted-agents matched`, `identity override (grant)`, `default off` |
+| **CLI + Admin API + server SDK** | provisioning, the kill switch, overrides and evaluation |
+
+When a team connects its Flagsmith, Leash provisions all of this itself and shows a live checklist:
+
+<img src="docs/images/connect-flagsmith.png" width="900" alt="Connect Flagsmith: a 12-step checklist creating the project, environment, capability flags, kill switch, segment, experiment, metrics, Feature Health provider and signed webhook">
+
+## Works with the agents you already use
+
+All six adapters plug into each agent's **official** pre-execution hook:
+
+| Agent | Official hook | Blocks | Asks a human |
+|---|---|---|---|
+| Claude Code | `PreToolUse` | ✅ | ✅ |
+| Cursor | `beforeShellExecution`, `beforeMCPExecution`, `beforeReadFile` | ✅ | ✅ |
+| GitHub Copilot CLI | `preToolUse` | ✅ | ✅ |
+| OpenAI Codex | `PreToolUse` | ✅ | ✅ (Leash waits for the human, then answers) |
+| Gemini CLI | `BeforeTool` | ✅ | ✅ (same) |
+| OpenCode | plugin `tool.execute.before` | ✅ | ✅ (same) |
+
+## A platform for the whole team
+
+- **Sign in with GitHub** (or Google, or email), create an organisation and invite teammates by email.
+- **Roles:** owner, admin, approver and member. Approvals go to approvers, and whoever answers first wins. Members can watch but not approve.
+- **Agent tokens** per machine or CI runner, shown once and stored hashed. **A token can ask but never answer**, so an agent
+  can't approve its own request.
+- **Policies editor:** change ask/deny, maximum grant time and default on/off per power. The change is written straight to Flagsmith.
+- **Live feed, Approvals (works on a phone), Agents matrix, Autonomy experiment and Audit trail.**
+- **Teams are isolated:** each organisation gets its own Flagsmith project.
+
+| | |
+|---|---|
+| <img src="docs/images/live.png" alt="Live feed of agent actions with the risky fragment highlighted"> | <img src="docs/images/autonomy.png" alt="Earned-autonomy experiment: interruptions per 100 sessions, ask versus auto, with Flagsmith's chance to win"> |
+| **Live:** every risky action, with the exact fragment that triggered it | **Autonomy:** Flagsmith Experimentation decides when agents have earned more freedom |
+| <img src="docs/images/policies.png" alt="Policies editor writing capability modes to Flagsmith"> | <img src="docs/images/members.png" alt="Members with roles and invitations"> |
+| **Policies:** every change saved to Flagsmith | **Members:** invites, roles and who can do what |
+
+## Quick start (local)
+
+Requirements: Docker, [Bun](https://bun.sh) 1.2+, and macOS or Linux.
+
+```bash
+bun install
+bun run infra:up                                     # Postgres (:5462) + Mailpit (:8025)
+docker compose -f infra/flagsmith.compose.yml up -d  # Leash's own Flagsmith (:8030), first start ~1 min
+cp .env.example .env.local                           # fill LEASH_SECRET, BETTER_AUTH_SECRET, LEASH_INTERNAL_TOKEN
+bun --cwd packages/database migrate
+bun run gateway                                      # agent API on :8788
+bun run console                                      # web app on :5190
+```
+
+Open http://localhost:5190, sign up, and follow the four onboarding steps: create your organisation, connect Flagsmith
+(one click for the bundled instance), install on your agents, invite your team.
+
+**Sign in with GitHub:** create an OAuth app with callback `http://localhost:5190/api/auth/callback/github`
+and set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` in `.env.local`. Google works the same way.
+
+### Put an agent on a Leash
+
+Create a token under **Agent tokens**, then on each machine run:
+
+```bash
+curl -fsSL http://localhost:5190/install.sh | sh -s -- --token lsh_… --agent claude-code
+```
+
+It installs a self-contained `~/.leash/bin/leash`, writes the hook into the agent's settings, and runs `leash doctor`.
+Undo it with `~/.leash/bin/leash uninstall`.
+
+### Re-enact the incidents
+
+```bash
+bun run demo:up                         # a staging and a "prod" Postgres with 2,028 rental rows
+bun demo/run-scenarios.ts               # the 9-second wipe, a Railway volume delete, prompt injection, kill switch
+```
+
+`demo/EVIDENCE.md` shows the Prisma command really emptying a throwaway copy of prod in 735 ms. Leash stops it before it runs.
+
+## Project layout
+
+```
+apps/
+  console/     Next.js 16 web platform: auth, orgs, onboarding, approvals, policies, audit
+  gateway/     Hono on Bun: the agent API (/v1/decide) and the org-scoped admin API
+packages/
+  core/        contracts (zod), capability catalogue, classify(): about 100 rules, 396 tests
+  hooks/       the `leash` CLI and adapters for 6 agents
+  flagsmith/   Admin API + SDK wrapper + per-org provisioning (provisionOrg)
+  database/    Drizzle + Postgres: Better Auth tables + Leash tables, migrations
+  auth/        Better Auth: email, GitHub, Google, organisations, roles
+  email/       React Email templates: invitations, approval requests
+  ui/          design system (Geist)
+infra/         Postgres + Mailpit, and Leash's bundled self-hosted Flagsmith
+demo/          incident re-enactments with real databases
+docs/          ARCHITECTURE.md, PLATFORM.md
+```
+
+**Stack:** Turborepo and Bun workspaces · Next.js 16 and React 19 · Tailwind CSS 4 with Geist · Better Auth · Drizzle on
+Postgres · Hono · Flagsmith v2.294 (self-hosted) · React Email · TypeScript 6 · Biome.
+
+## Security model and honest limits
+
+- **A seatbelt, not a jail.** Leash sees what the agent's official hook shows it. A determined agent could hide a
+  command inside a script it writes. Leash flags scripts whose names or arguments look destructive, but it doesn't read every file.
+  Pair it with least-privilege credentials.
+- **Rules, not judgement.** The classifier is deliberately deterministic. New kinds of disaster need new rules (a PR away).
+- **Fail-closed on critical findings,** and fall back to the agent's own prompt for high-severity ones when Leash is unreachable.
+- **Tokens can't approve.** Approvals, grants, policies and turning the kill switch off need a signed-in person with the right role.
+- Some Flagsmith features (change requests, scheduled changes, real-time SSE) need a paid plan, so Leash implements
+  approvals and expiry itself on top of identity overrides.
+
+## Built for Toggle Wars
+
+WeMakeDevs × Flagsmith, Nov 26–29 2026. Submitted to **Track 02 (AI Agents and Feature Flags)**, plus **Track 03**
+(Leash runs on self-hosted Flagsmith and ships a one-command bundled instance) and **Track 01** (the earned-autonomy experiment).
+AI coding tools were used to build it (Claude Code), and every line was reviewed.
+
+## License
+
+MIT
