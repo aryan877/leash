@@ -1,0 +1,9 @@
+{
+  "name": "@leash/email",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": { "typecheck": "tsc -p ." },
+  "dependencies": { "@react-email/components": "1.0.12", "nodemailer": "10.6.1", "react": "19.3.1", "resend": "6.41.0" },
+  "devDependencies": { "@types/nodemailer": "8.0.2", "@types/react": "19.3.3" }
+}

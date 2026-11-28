@@ -19,7 +19,9 @@
     "demo:down": "docker compose -p leash-demo -f demo/compose.yml down",
     "leash": "bun packages/hooks/src/cli.ts",
     "gateway": "bun --cwd apps/gateway start",
-    "console": "bun --cwd apps/console dev"
+    "console": "bun --cwd apps/console dev",
+    "infra:up": "docker compose -f infra/compose.yml up -d",
+    "infra:down": "docker compose -f infra/compose.yml down"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8",

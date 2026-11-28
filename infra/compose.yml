@@ -1,0 +1,21 @@
+name: leash
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: leash-postgres
+    environment:
+      POSTGRES_USER: leash
+      POSTGRES_PASSWORD: leash-local
+      POSTGRES_DB: leash
+    ports: ["5462:5432"]
+    volumes: ["leash-pg:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U leash"]
+      interval: 3s
+      retries: 20
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: leash-mailpit
+    ports: ["1025:1025", "8025:8025"]
+volumes:
+  leash-pg: {}

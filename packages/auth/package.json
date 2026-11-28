@@ -1,0 +1,8 @@
+{
+  "name": "@leash/auth",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts", "./client": "./src/client.ts", "./permissions": "./src/permissions.ts" },
+  "scripts": { "typecheck": "tsc -p ." },
+  "dependencies": { "@leash/database": "workspace:*", "@leash/email": "workspace:*", "better-auth": "1.7.28", "drizzle-orm": "0.45.4" }
+}
