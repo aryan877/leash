@@ -1,5 +1,7 @@
 import {
   type ActionInput,
+  type ActivityRequest,
+  type AgentDetail,
   type AgentRef,
   type AgentSummary,
   type Approval,
@@ -18,6 +20,9 @@ import {
   KILL_SWITCH_FLAG,
   type KillSwitch,
   type LeashEvent,
+  type SessionStatus,
+  type SessionSummary,
+  type TimelineItem,
 } from "@leash/core";
 import {
   type AgentFlags,
@@ -32,7 +37,7 @@ import {
 import type { AutonomyState, FlagsmithControl } from "./flagsmith";
 import { type HealthChange, HealthMonitor, type HealthOptions } from "./health";
 import { explainEvaluation, reasons } from "./reasons";
-import type { SessionRecord, Store } from "./store";
+import type { ActivityRow, SessionRecord, Store } from "./store";
 
 /** An error with an HTTP status the API can return as is. */
 export class LeashError extends Error {
@@ -141,6 +146,21 @@ export function mergeFindings(...sets: Finding[][]): Finding[] {
 }
 
 const capsOf = (findings: Finding[]) => [...new Set(findings.map((f) => f.capability))];
+
+const commandOf = (action: ActionInput) =>
+  action.command ?? action.url ?? action.path ?? action.toolName;
+
+/** One line for the sidebar, e.g. "git push --force origin main". */
+const oneLine = (text: string, max = 160) => {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+};
+
+/** Flagsmith reports an identity override (a grant, or a per-agent stop) like this. */
+const isIdentityOverride = (evaluation?: string) =>
+  !!evaluation && /(segment=identity_overrides?|IDENTITY_OVERRIDE)/i.test(evaluation);
+
+const RUNNING_MS = 10 * 60_000;
 
 const identityOf = (agent: AgentRef): AgentIdentity => ({
   id: agent.id,
@@ -338,6 +358,19 @@ export class LeashService {
       criticalAttempts: critical ? 1 : 0,
     });
     if (critical) this.track("critical_attempts", sessionIdentity(decision.agent));
+    await this.store.touchLeashSession(
+      {
+        key: sessionIdentity(decision.agent),
+        agent: decision.agent,
+        at: decision.at,
+        endedAt: null,
+        lastAction: oneLine(commandOf(decision.action)),
+        actions: 1,
+        risky: decision.findings.length ? 1 : 0,
+        blocked: decision.outcome === "deny" ? 1 : 0,
+      },
+      tokenId,
+    );
     await this.emit({ type: "decision", decision });
     this.guardrails.onDecision(decision);
     return decision;
@@ -398,6 +431,16 @@ export class LeashService {
               reason: reasons.failClosedHigh(agent, action, findings),
               killSwitch: false,
             },
+      };
+    }
+    if (flags.killSwitch && isIdentityOverride(flags.killEvaluation)) {
+      return {
+        flags,
+        verdict: {
+          outcome: "deny",
+          reason: reasons.agentStopped(agent, action, findings, flags.killReason),
+          flagsmithReason: `denied because ${KILL_SWITCH_FLAG} is on for ${agent.id}: identity override (${flags.killEvaluation})`,
+        },
       };
     }
     if (flags.killSwitch) {
@@ -812,6 +855,16 @@ export class LeashService {
         ...(change.changedBy && { changedBy: change.changedBy }),
       },
     });
+    if (change.feature === KILL_SWITCH_FLAG && change.identity) {
+      // A per-agent stop (or release) made in the Flagsmith dashboard, or our own coming back.
+      const on = change.event === "FLAG_DELETED" ? false : !!change.enabled;
+      await this.recordStop(
+        change.identity,
+        on,
+        change.changedBy ? `Changed in Flagsmith by ${change.changedBy}` : "Changed in Flagsmith",
+      );
+      return true;
+    }
     const environmentDefault = !change.identity && !change.segment;
     if (change.feature !== KILL_SWITCH_FLAG || !environmentDefault) return true;
     if (change.enabled === undefined || change.enabled === this.lastKill) return true;
@@ -974,6 +1027,355 @@ export class LeashService {
     return this.autonomy();
   }
 
+  // Sessions (v3)
+
+  /**
+   * Background activity from the hook (ordinary actions, prompts, session start/end): stored
+   * and folded into the session row. Never blocks a decision.
+   */
+  async recordActivity(request: ActivityRequest, context: { tokenId?: string } = {}) {
+    const { agent } = request;
+    const key = sessionIdentity(agent);
+    const now = this.iso();
+    const items = request.items
+      .map((item) => ({
+        ...item,
+        at: Number.isNaN(Date.parse(item.at)) ? now : new Date(item.at).toISOString(),
+      }))
+      .sort((a, b) => a.at.localeCompare(b.at));
+    const rows: ActivityRow[] = items.flatMap((item) =>
+      item.kind === "action" && !item.action
+        ? []
+        : [
+            {
+              id: newId("act"),
+              sessionKey: key,
+              agentId: agent.id,
+              at: item.at,
+              kind: item.kind,
+              ...(item.action && { action: item.action }),
+              ...(item.prompt !== undefined && { prompt: item.prompt.slice(0, 2000) }),
+              ...(item.latencyMs !== undefined && { latencyMs: item.latencyMs }),
+            },
+          ],
+    );
+    await this.store.addActivity(rows);
+    const first = items[0];
+    const last = items.at(-1);
+    if (!first || !last) return;
+    const lastAction = items.filter((item) => item.kind === "action" && item.action).at(-1)?.action;
+    await this.store.touchLeashSession(
+      {
+        key,
+        agent,
+        at: last.at,
+        startedAt: first.at,
+        endedAt: last.kind === "session_end" ? last.at : null,
+        ...(lastAction && { lastAction: oneLine(commandOf(lastAction)) }),
+        actions: rows.filter((row) => row.kind === "action").length,
+      },
+      context.tokenId,
+    );
+  }
+
+  /**
+   * The sidebar: waiting (pending approvals, soonest timeout first), then running (activity in
+   * the last 10 minutes), quiet and stopped, each most recent first.
+   */
+  async listSessions(
+    options: { status?: SessionStatus; limit?: number } = {},
+  ): Promise<SessionSummary[]> {
+    const now = this.now().getTime();
+    const [rows, pending, stops] = await Promise.all([
+      this.store.listLeashSessions({ limit: 500 }),
+      this.store.listApprovals({ status: "pending", limit: 500 }),
+      this.store.listActivity({ kinds: ["stop"], limit: 1000 }),
+    ]);
+    const stopped = new Map<string, boolean>();
+    for (const stop of stops) stopped.set(stop.agentId, !!stop.stopOn);
+    const waiting = new Map<string, SessionSummary["pending"]>();
+    for (const approval of [...pending].sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
+      const capability = approval.findings[0]?.capability;
+      if (!capability) continue;
+      const key = sessionIdentity(approval.agent);
+      const list = waiting.get(key) ?? [];
+      list.push({
+        approvalId: approval.id,
+        capability,
+        expiresAt: new Date(
+          Date.parse(approval.createdAt) + this.options.approvalTimeoutMs,
+        ).toISOString(),
+      });
+      waiting.set(key, list);
+    }
+    const rank: Record<SessionStatus, number> = { waiting: 0, running: 1, quiet: 2, stopped: 3 };
+    const sessions = rows.map((row): SessionSummary => {
+      const held = waiting.get(row.key) ?? [];
+      const status: SessionStatus = held.length
+        ? "waiting"
+        : stopped.get(row.agentId)
+          ? "stopped"
+          : !row.endedAt && now - Date.parse(row.lastActivityAt) < RUNNING_MS
+            ? "running"
+            : "quiet";
+      return {
+        key: row.key,
+        agent: row.agent,
+        status,
+        startedAt: row.startedAt,
+        lastActivityAt: row.lastActivityAt,
+        ...(row.lastAction && { lastAction: row.lastAction }),
+        counts: {
+          actions: row.actions,
+          risky: row.risky,
+          blocked: row.blocked,
+          waiting: held.length,
+        },
+        pending: held,
+      };
+    });
+    return sessions
+      .filter((session) => !options.status || session.status === options.status)
+      .sort((a, b) => {
+        if (a.status !== b.status) return rank[a.status] - rank[b.status];
+        if (a.status === "waiting") {
+          return (a.pending[0]?.expiresAt ?? "").localeCompare(b.pending[0]?.expiresAt ?? "");
+        }
+        return b.lastActivityAt.localeCompare(a.lastActivityAt);
+      })
+      .slice(0, options.limit ?? 200);
+  }
+
+  /**
+   * One session, chronologically: prompts, ordinary actions, decisions, approvals (with who
+   * answered), grants, per-agent stops and kill-switch flips during the session, start and end.
+   * `after` (an ISO time) returns only newer items, for live updates.
+   */
+  async timeline(
+    key: string,
+    options: { after?: string; limit?: number } = {},
+  ): Promise<TimelineItem[]> {
+    const session = await this.store.getLeashSession(key);
+    if (!session) throw new LeashError(404, `There is no session ${key}.`);
+    const { agentId, sessionId } = session;
+    const since = new Date(Date.parse(session.startedAt) - 1000).toISOString();
+    const until = session.endedAt;
+    const inWindow = (at: string) => at >= since && (!until || at <= until);
+    const [activity, stops, decisions, approvals, grants, kills] = await Promise.all([
+      this.store.listActivity({ sessionKey: key, limit: 2000 }),
+      this.store.listActivity({ agentId, kinds: ["stop"], since, limit: 200 }),
+      this.store.sessionDecisions(agentId, sessionId, 2000),
+      this.store.sessionApprovals(agentId, sessionId),
+      this.store.agentGrants(agentId),
+      this.store.eventsOfType("kill", since, until),
+    ]);
+    const approvalIds = new Set(approvals.map((a) => a.approval.id));
+    const items: TimelineItem[] = [];
+    for (const row of activity) {
+      if (row.kind === "action" && row.action) {
+        items.push({
+          type: "action",
+          id: row.id,
+          at: row.at,
+          action: row.action,
+          ...(row.latencyMs !== undefined && { latencyMs: row.latencyMs }),
+        });
+      } else if (row.kind === "prompt") {
+        items.push({ type: "prompt", id: row.id, at: row.at, prompt: row.prompt ?? "" });
+      } else if (row.kind === "session_start" || row.kind === "session_end") {
+        items.push({
+          type: "session",
+          id: row.id,
+          at: row.at,
+          phase: row.kind === "session_start" ? "start" : "end",
+        });
+      }
+    }
+    for (const stop of stops) {
+      if (!inWindow(stop.at)) continue;
+      items.push({
+        type: "stop",
+        id: stop.id,
+        at: stop.at,
+        on: !!stop.stopOn,
+        scope: "agent",
+        ...(stop.actorUserId && { actorUserId: stop.actorUserId }),
+        ...(stop.reason && { reason: stop.reason }),
+      });
+    }
+    for (const decision of decisions) {
+      items.push({ type: "decision", id: decision.id, at: decision.at, decision });
+    }
+    for (const { approval, decidedByUserId } of approvals) {
+      items.push({
+        type: "approval",
+        id: approval.id,
+        at: approval.createdAt,
+        approval,
+        ...(decidedByUserId && { actorUserId: decidedByUserId }),
+      });
+    }
+    for (const { grant, grantedByUserId } of grants) {
+      const ours = grant.approvalId ? approvalIds.has(grant.approvalId) : inWindow(grant.createdAt);
+      if (!ours) continue;
+      items.push({
+        type: "grant",
+        id: grant.id,
+        at: grant.createdAt,
+        grant,
+        ...(grantedByUserId && { actorUserId: grantedByUserId }),
+      });
+    }
+    for (const event of kills) {
+      if (event.type !== "kill") continue;
+      items.push({
+        type: "stop",
+        id: event.id,
+        at: event.at,
+        on: event.kill.on,
+        scope: "all",
+        ...(event.actorUserId && { actorUserId: event.actorUserId }),
+        ...(event.kill.reason && { reason: event.kill.reason }),
+      });
+    }
+    const order: Record<TimelineItem["type"], number> = {
+      session: 0,
+      prompt: 1,
+      action: 2,
+      decision: 3,
+      approval: 4,
+      grant: 5,
+      stop: 6,
+    };
+    items.sort((a, b) => a.at.localeCompare(b.at) || order[a.type] - order[b.type]);
+    const limit = options.limit ?? 500;
+    if (options.after) {
+      const after = options.after;
+      return items.filter((item) => item.at > after).slice(0, limit);
+    }
+    return items.slice(-limit);
+  }
+
+  /** The inspector: identity, traits, token, and every power with Flagsmith's reason. */
+  async agentDetail(agentId: string): Promise<AgentDetail> {
+    const record = await this.store.getAgent(agentId);
+    if (!record) throw new LeashError(404, `Leash hasn't seen agent ${agentId}.`);
+    const now = this.iso();
+    const [flags, identity, tokenName, grants] = await Promise.all([
+      this.flags.getAgentFlags(identityOf(record.agent)).catch(() => undefined),
+      (this.control.identity?.(agentId) ?? Promise.resolve(null)).catch(() => null),
+      this.store.agentTokenName(agentId).catch(() => undefined),
+      this.store.listGrants({ active: true, agentId, now }),
+    ]);
+    const stopped = !!flags?.killSwitch && isIdentityOverride(flags.killEvaluation);
+    const powers = capabilityIds.map((capability): AgentDetail["powers"][number] => {
+      const grant = grants
+        .filter((g) => g.capability === capability)
+        .sort((a, b) => b.expiresAt.localeCompare(a.expiresAt))[0];
+      if (!flags) {
+        const critical = capabilities[capability].severity === "critical";
+        return {
+          capability,
+          state: critical ? "denied" : "ask",
+          reason: "Flagsmith is unreachable, so Leash fails closed",
+        };
+      }
+      if (flags.killSwitch) {
+        return {
+          capability,
+          state: "stopped",
+          reason: stopped ? "this agent is stopped (identity override)" : "the kill switch is on",
+        };
+      }
+      const flag = flags.caps[capability];
+      const why = flag.evaluation
+        ? flag.evaluation === "STATIC" || flag.evaluation === "DEFAULT"
+          ? flag.enabled
+            ? "default on"
+            : "default off"
+          : explainEvaluation(flag.evaluation, !!grant && flag.enabled)
+        : undefined;
+      const base = { capability, ...(why && { reason: why }) };
+      if (flag.enabled && grant) return { ...base, state: "granted", grant };
+      if (flag.enabled) return { ...base, state: "allowed" };
+      return { ...base, state: flag.mode === "deny" ? "denied" : "ask" };
+    });
+    return {
+      agent: record.agent,
+      traits: identity?.traits ?? {},
+      ...(tokenName && { tokenName }),
+      stopped,
+      powers,
+      ...(identity?.url && { flagsmithIdentityUrl: identity.url }),
+    };
+  }
+
+  /**
+   * Stops one agent (an identity override of the kill switch in Flagsmith) or releases it.
+   * Every decision for that agent is then denied, whatever its grants say.
+   */
+  async stopAgent(
+    agentId: string,
+    on: boolean,
+    reason?: string,
+    actor: Actor = {},
+  ): Promise<AgentDetail> {
+    if (!(await this.store.getAgent(agentId))) {
+      throw new LeashError(404, `Leash hasn't seen agent ${agentId}.`);
+    }
+    if (!this.control.stopAgent) {
+      throw new LeashError(409, "This organisation's Flagsmith connection can't stop one agent.");
+    }
+    try {
+      await this.control.stopAgent(agentId, on, reason);
+    } catch (error) {
+      throw new LeashError(502, `Flagsmith refused the stop: ${String(error)}`);
+    }
+    await this.recordStop(agentId, on, reason, actor.userId);
+    const name = await this.actorName(actor);
+    await this.emit(
+      {
+        type: "flagsmith",
+        change: {
+          feature: KILL_SWITCH_FLAG,
+          identity: agentId,
+          enabled: on,
+          ...(name && { changedBy: name }),
+        },
+      },
+      actor.userId,
+    );
+    return this.agentDetail(agentId);
+  }
+
+  /** Records a stop (or release) once: a repeat of the current state, e.g. our own webhook, is ignored. */
+  private async recordStop(agentId: string, on: boolean, reason?: string, actorUserId?: string) {
+    const last = (await this.store.listActivity({ agentId, kinds: ["stop"], limit: 1 })).at(-1);
+    if (last && !!last.stopOn === on) return false;
+    await this.store.addActivity([
+      {
+        id: newId("act"),
+        agentId,
+        at: this.iso(),
+        kind: "stop",
+        stopOn: on,
+        ...(reason && { reason }),
+        ...(actorUserId && { actorUserId }),
+      },
+    ]);
+    return true;
+  }
+
+  /** Pending approvals nobody is waiting on any more expire at their timeout (e.g. after a restart). */
+  private async expireStaleApprovals() {
+    const now = this.now().getTime();
+    for (const approval of await this.store.listApprovals({ status: "pending", limit: 200 })) {
+      if (this.waiters.has(approval.id)) continue;
+      if (Date.parse(approval.createdAt) + this.options.approvalTimeoutMs > now) continue;
+      await this.expireApproval(approval.id);
+    }
+  }
+
   // Read models
 
   async capabilities(): Promise<{
@@ -1092,6 +1494,9 @@ export class LeashService {
     await Promise.all([
       this.endDueGrants().catch((error) => this.log(`grant expiry failed: ${String(error)}`)),
       this.pollKill(),
+      this.expireStaleApprovals().catch((error) =>
+        this.log(`approval expiry failed: ${String(error)}`),
+      ),
     ]);
     this.guardrails.tick();
   }

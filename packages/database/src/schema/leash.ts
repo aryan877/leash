@@ -172,7 +172,7 @@ export const event = pgTable(
     organizationId: orgId(),
     at: at("at").notNull(),
     type: text("type", {
-      enum: ["decision", "approval", "grant", "kill", "flagsmith", "health"],
+      enum: ["decision", "approval", "grant", "kill", "flagsmith", "health", "activity"],
     }).notNull(),
     /** The person behind a human action (approve, deny, revoke, kill, ship); null for agents. */
     actorUserId: userRef("actor_user_id"),

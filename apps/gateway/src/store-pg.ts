@@ -10,17 +10,59 @@ import {
   LeashEventSchema,
 } from "@leash/core";
 import { type Database, schema } from "@leash/database";
-import { and, asc, desc, eq, gt, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import type {
+  ActivityRow,
   AgentRecord,
   ArmTotals,
   SessionChange,
   SessionRecord,
   SessionRef,
+  SessionRow,
+  SessionTouch,
   Store,
 } from "./store";
 
-const { agent, agentSession, approval, decision, event, grant, user } = schema;
+const {
+  agent,
+  agentSession,
+  agentToken,
+  approval,
+  decision,
+  event,
+  grant,
+  leashSession,
+  sessionActivity,
+  user,
+} = schema;
+
+const toSessionRow = (row: typeof leashSession.$inferSelect): SessionRow => ({
+  key: row.key,
+  agentId: row.agentId,
+  ...(row.sessionId && { sessionId: row.sessionId }),
+  agent: row.agent,
+  startedAt: iso(row.startedAt) as string,
+  lastActivityAt: iso(row.lastActivityAt) as string,
+  ...(row.endedAt && { endedAt: iso(row.endedAt) }),
+  ...(row.lastAction && { lastAction: row.lastAction }),
+  actions: row.actions,
+  risky: row.risky,
+  blocked: row.blocked,
+});
+
+const toActivity = (row: typeof sessionActivity.$inferSelect): ActivityRow => ({
+  id: row.id,
+  ...(row.sessionKey && { sessionKey: row.sessionKey }),
+  agentId: row.agentId,
+  at: iso(row.at) as string,
+  kind: row.kind,
+  ...(row.action && { action: row.action }),
+  ...(row.prompt !== null && { prompt: row.prompt }),
+  ...(row.latencyMs !== null && { latencyMs: row.latencyMs }),
+  ...(row.stopOn !== null && { stopOn: row.stopOn }),
+  ...(row.reason && { reason: row.reason }),
+  ...(row.actorUserId && { actorUserId: row.actorUserId }),
+});
 
 const iso = (value: Date | null | undefined) => (value ? value.toISOString() : undefined);
 const date = (value: string) => new Date(value);
@@ -170,12 +212,50 @@ export class PgStore implements Store {
     };
   }
 
+  /**
+   * The agent table has no host/branch columns; the agent's latest session carries them, so
+   * they're filled in from there.
+   */
+  private async whereabouts(agentIds?: string[]) {
+    const rows = await this.db
+      .selectDistinctOn([leashSession.agentId], {
+        agentId: leashSession.agentId,
+        host: leashSession.host,
+        branch: leashSession.branch,
+      })
+      .from(leashSession)
+      .where(
+        and(
+          eq(leashSession.organizationId, this.org),
+          agentIds ? inArray(leashSession.agentId, agentIds) : undefined,
+        ),
+      )
+      .orderBy(leashSession.agentId, desc(leashSession.lastActivityAt));
+    return new Map(rows.map((row) => [row.agentId, row]));
+  }
+
+  private withWhereabouts(
+    record: AgentRecord,
+    where: { host: string | null; branch: string | null } | undefined,
+  ): AgentRecord {
+    if (!where) return record;
+    return {
+      ...record,
+      agent: {
+        ...record.agent,
+        ...(where.host && { host: where.host }),
+        ...(where.branch && { branch: where.branch }),
+      },
+    };
+  }
+
   async getAgent(id: string) {
     const [row] = await this.db
       .select()
       .from(agent)
       .where(and(eq(agent.organizationId, this.org), eq(agent.id, id)));
-    return row ? this.toAgent(row) : undefined;
+    if (!row) return undefined;
+    return this.withWhereabouts(this.toAgent(row), (await this.whereabouts([id])).get(id));
   }
 
   async listAgents() {
@@ -184,7 +264,8 @@ export class PgStore implements Store {
       .from(agent)
       .where(eq(agent.organizationId, this.org))
       .orderBy(desc(agent.lastSeenAt));
-    return rows.map((row) => this.toAgent(row));
+    const where = await this.whereabouts();
+    return rows.map((row) => this.withWhereabouts(this.toAgent(row), where.get(row.id)));
   }
 
   async createApproval(input: Approval, fingerprint: string) {
@@ -480,5 +561,196 @@ export class PgStore implements Store {
       .from(user)
       .where(eq(user.id, userId));
     return row ? row.name || row.email : undefined;
+  }
+
+  // Sessions (v3)
+
+  async touchLeashSession(touch: SessionTouch, tokenId?: string) {
+    const ref = touch.agent;
+    const started = date(touch.startedAt ?? touch.at);
+    await this.db.transaction(async (tx) => {
+      await tx
+        .insert(leashSession)
+        .values({
+          organizationId: this.org,
+          key: touch.key,
+          agentId: ref.id,
+          sessionId: ref.sessionId ?? null,
+          agent: ref,
+          host: ref.host ?? null,
+          repo: ref.repo ?? null,
+          branch: ref.branch ?? null,
+          startedAt: started,
+          lastActivityAt: date(touch.at),
+          endedAt: touch.endedAt ? date(touch.endedAt) : null,
+          lastAction: touch.lastAction ?? null,
+          actions: touch.actions ?? 0,
+          risky: touch.risky ?? 0,
+          blocked: touch.blocked ?? 0,
+        })
+        .onConflictDoUpdate({
+          target: [leashSession.organizationId, leashSession.key],
+          set: {
+            agent: ref,
+            ...(ref.host && { host: ref.host }),
+            ...(ref.repo && { repo: ref.repo }),
+            ...(ref.branch && { branch: ref.branch }),
+            // Raw values in sql`` aren't typed by postgres-js: cast ISO strings explicitly.
+            startedAt: sql`least(${leashSession.startedAt}, ${started.toISOString()}::timestamptz)`,
+            lastActivityAt: sql`greatest(${leashSession.lastActivityAt}, ${touch.at}::timestamptz)`,
+            ...(touch.endedAt !== undefined && {
+              endedAt: touch.endedAt === null ? null : date(touch.endedAt),
+            }),
+            ...(touch.lastAction && { lastAction: touch.lastAction }),
+            actions: sql`${leashSession.actions} + ${touch.actions ?? 0}`,
+            risky: sql`${leashSession.risky} + ${touch.risky ?? 0}`,
+            blocked: sql`${leashSession.blocked} + ${touch.blocked ?? 0}`,
+          },
+        });
+      await this.touchAgent(tx, ref, touch.at, {}, tokenId);
+    });
+  }
+
+  async getLeashSession(key: string) {
+    const [row] = await this.db
+      .select()
+      .from(leashSession)
+      .where(and(eq(leashSession.organizationId, this.org), eq(leashSession.key, key)));
+    return row ? toSessionRow(row) : undefined;
+  }
+
+  async listLeashSessions(options: { limit?: number } = {}) {
+    const rows = await this.db
+      .select()
+      .from(leashSession)
+      .where(eq(leashSession.organizationId, this.org))
+      .orderBy(desc(leashSession.lastActivityAt))
+      .limit(options.limit ?? 500);
+    return rows.map(toSessionRow);
+  }
+
+  async addActivity(rows: ActivityRow[]) {
+    if (rows.length === 0) return;
+    await this.db.insert(sessionActivity).values(
+      rows.map((row) => ({
+        id: row.id,
+        organizationId: this.org,
+        sessionKey: row.sessionKey ?? null,
+        agentId: row.agentId,
+        at: date(row.at),
+        kind: row.kind,
+        action: row.action ?? null,
+        prompt: row.prompt ?? null,
+        latencyMs: row.latencyMs === undefined ? null : Math.round(row.latencyMs),
+        stopOn: row.stopOn ?? null,
+        reason: row.reason ?? null,
+        actorUserId: row.actorUserId ?? null,
+      })),
+    );
+  }
+
+  async listActivity(options: {
+    sessionKey?: string;
+    agentId?: string;
+    kinds?: ActivityRow["kind"][];
+    since?: string;
+    limit?: number;
+  }) {
+    const rows = await this.db
+      .select()
+      .from(sessionActivity)
+      .where(
+        and(
+          eq(sessionActivity.organizationId, this.org),
+          options.sessionKey ? eq(sessionActivity.sessionKey, options.sessionKey) : undefined,
+          options.agentId ? eq(sessionActivity.agentId, options.agentId) : undefined,
+          options.kinds?.length ? inArray(sessionActivity.kind, options.kinds) : undefined,
+          options.since ? gt(sessionActivity.at, date(options.since)) : undefined,
+        ),
+      )
+      .orderBy(desc(sessionActivity.at))
+      .limit(options.limit ?? 1000);
+    return rows.reverse().map(toActivity);
+  }
+
+  async sessionDecisions(agentId: string, sessionId: string | undefined, limit = 1000) {
+    const session = sql`${decision.json} -> 'agent' ->> 'sessionId'`;
+    const rows = await this.db
+      .select({ json: decision.json })
+      .from(decision)
+      .where(
+        and(
+          eq(decision.organizationId, this.org),
+          eq(decision.agentId, agentId),
+          sessionId === undefined ? sql`${session} is null` : sql`${session} = ${sessionId}`,
+        ),
+      )
+      .orderBy(desc(decision.at))
+      .limit(limit);
+    return rows.reverse().flatMap((row) => {
+      const parsed = DecisionSchema.safeParse(row.json);
+      return parsed.success ? [parsed.data] : [];
+    });
+  }
+
+  async sessionApprovals(agentId: string, sessionId: string | undefined) {
+    const session = sql`${approval.agent} ->> 'sessionId'`;
+    const rows = await this.db
+      .select()
+      .from(approval)
+      .where(
+        and(
+          eq(approval.organizationId, this.org),
+          eq(approval.agentId, agentId),
+          sessionId === undefined ? sql`${session} is null` : sql`${session} = ${sessionId}`,
+        ),
+      )
+      .orderBy(asc(approval.createdAt));
+    return rows.map((row) => ({
+      approval: toApproval(row),
+      ...(row.decidedByUserId && { decidedByUserId: row.decidedByUserId }),
+    }));
+  }
+
+  async agentGrants(agentId: string) {
+    const rows = await this.db
+      .select()
+      .from(grant)
+      .where(and(eq(grant.organizationId, this.org), eq(grant.agentId, agentId)))
+      .orderBy(asc(grant.createdAt));
+    return rows.map((row) => ({
+      grant: toGrant(row),
+      ...(row.grantedByUserId && { grantedByUserId: row.grantedByUserId }),
+      ...(row.revokedByUserId && { revokedByUserId: row.revokedByUserId }),
+    }));
+  }
+
+  async eventsOfType(type: LeashEvent["type"], since: string, until?: string) {
+    const rows = await this.db
+      .select({ json: event.json })
+      .from(event)
+      .where(
+        and(
+          eq(event.organizationId, this.org),
+          eq(event.type, type),
+          gt(event.at, date(since)),
+          until ? lte(event.at, date(until)) : undefined,
+        ),
+      )
+      .orderBy(asc(event.seq))
+      .limit(500);
+    return rows.flatMap((row) => {
+      const parsed = LeashEventSchema.safeParse(row.json);
+      return parsed.success ? [parsed.data] : [];
+    });
+  }
+
+  async agentTokenName(agentId: string) {
+    const [row] = await this.db
+      .select({ name: agentToken.name })
+      .from(agent)
+      .innerJoin(agentToken, eq(agent.tokenId, agentToken.id))
+      .where(and(eq(agent.organizationId, this.org), eq(agent.id, agentId)));
+    return row?.name;
   }
 }

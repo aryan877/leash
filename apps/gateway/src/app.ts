@@ -1,11 +1,13 @@
 import { zValidator } from "@hono/zod-validator";
 import {
+  ActivityRequestSchema,
   AgentRefSchema,
   ApprovalAnswerSchema,
   ApprovalStatusSchema,
   CapabilityIdSchema,
   DecideRequestSchema,
   type LeashEvent,
+  SessionStatusSchema,
 } from "@leash/core";
 import { parseFlagsmithWebhook, verifyFlagsmithSignature } from "@leash/flagsmith";
 import type { Server } from "bun";
@@ -28,6 +30,7 @@ type Env = {
 
 const KillRequestSchema = z.object({ on: z.boolean(), reason: z.string().max(500).optional() });
 const CompleteRequestSchema = z.object({ agent: AgentRefSchema.optional() });
+const StopRequestSchema = z.object({ on: z.boolean(), reason: z.string().max(500).optional() });
 const GrantRequestSchema = z.object({
   agentId: z.string().min(1),
   capability: CapabilityIdSchema,
@@ -256,6 +259,63 @@ export function createApp(tenancy: Tenancy, options: AppOptions) {
   );
 
   app.get("/v1/agents", need("view"), async (c) => c.json(await c.get("service").agents()));
+
+  app.get("/v1/agents/:agentId", need("view"), async (c) =>
+    c.json(await c.get("service").agentDetail(c.req.param("agentId"))),
+  );
+
+  // A per-agent stop is a person's call: agent tokens can't stop or release anyone.
+  app.post(
+    "/v1/agents/:agentId/stop",
+    need("kill"),
+    zValidator("json", StopRequestSchema, validationHook),
+    async (c) => {
+      const { on, reason } = c.req.valid("json");
+      return c.json(
+        await c
+          .get("service")
+          .stopAgent(c.req.param("agentId"), on, reason, actorOf(c.get("caller"))),
+      );
+    },
+  );
+
+  // Background activity from hooks: accepted at once, stored after the response.
+  app.post("/v1/activity", need("decide"), async (c) => {
+    const parsed = ActivityRequestSchema.safeParse(await readJson(c));
+    if (!parsed.success) {
+      return c.json({ error: "Invalid request", issues: parsed.error.issues }, 400);
+    }
+    const caller = c.get("caller");
+    void c
+      .get("service")
+      .recordActivity(parsed.data, caller.kind === "agent" ? { tokenId: caller.tokenId } : {})
+      .catch((error) =>
+        console.warn(`[leash] activity from ${parsed.data.agent.id} lost: ${String(error)}`),
+      );
+    return c.json({ accepted: parsed.data.items.length }, 202);
+  });
+
+  app.get(
+    "/v1/sessions",
+    need("view"),
+    zValidator(
+      "query",
+      ListQuery.extend({ status: SessionStatusSchema.optional() }),
+      validationHook,
+    ),
+    async (c) => c.json(await c.get("service").listSessions(c.req.valid("query"))),
+  );
+
+  app.get(
+    "/v1/sessions/:key/timeline",
+    need("view"),
+    zValidator(
+      "query",
+      ListQuery.extend({ after: z.iso.datetime({ offset: true }).optional() }),
+      validationHook,
+    ),
+    async (c) => c.json(await c.get("service").timeline(c.req.param("key"), c.req.valid("query"))),
+  );
 
   app.post("/v1/sessions/:id/complete", need("complete"), async (c) => {
     // The body is optional: {"agent": …} registers a session Leash hasn't seen yet.

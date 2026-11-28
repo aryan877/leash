@@ -1,10 +1,13 @@
 import type { AgentRef, Approval, CapabilityId, Decision, Grant, LeashEvent } from "@leash/core";
 import type {
+  ActivityRow,
   AgentRecord,
   ArmTotals,
   SessionChange,
   SessionRecord,
   SessionRef,
+  SessionRow,
+  SessionTouch,
   Store,
 } from "../src/store";
 
@@ -23,6 +26,9 @@ export class MemoryStore implements Store {
   readonly events: (LeashEvent & { actorUserId?: string })[] = [];
   readonly sessions = new Map<string, SessionRecord>();
   readonly users = new Map<string, string>();
+  readonly leashSessions = new Map<string, SessionRow>();
+  readonly activity: ActivityRow[] = [];
+  readonly tokens = new Map<string, string>();
 
   constructor(readonly organizationId = "org_test") {}
 
@@ -243,5 +249,104 @@ export class MemoryStore implements Store {
 
   async userName(userId: string) {
     return this.users.get(userId);
+  }
+
+  async touchLeashSession(touch: SessionTouch, tokenId?: string) {
+    const current = this.leashSessions.get(touch.key);
+    const startedAt = touch.startedAt ?? touch.at;
+    const ref = touch.agent;
+    this.leashSessions.set(touch.key, {
+      key: touch.key,
+      agentId: ref.id,
+      ...(ref.sessionId && { sessionId: ref.sessionId }),
+      agent: { ...ref },
+      startedAt: current && current.startedAt < startedAt ? current.startedAt : startedAt,
+      lastActivityAt:
+        current && current.lastActivityAt > touch.at ? current.lastActivityAt : touch.at,
+      ...((touch.endedAt === undefined ? current?.endedAt : (touch.endedAt ?? undefined)) && {
+        endedAt: touch.endedAt === undefined ? current?.endedAt : (touch.endedAt ?? undefined),
+      }),
+      ...((touch.lastAction ?? current?.lastAction) && {
+        lastAction: touch.lastAction ?? current?.lastAction,
+      }),
+      actions: (current?.actions ?? 0) + (touch.actions ?? 0),
+      risky: (current?.risky ?? 0) + (touch.risky ?? 0),
+      blocked: (current?.blocked ?? 0) + (touch.blocked ?? 0),
+    });
+    this.touchAgent(ref, touch.at, {}, tokenId);
+  }
+
+  async getLeashSession(key: string) {
+    const row = this.leashSessions.get(key);
+    return row ? structuredClone(row) : undefined;
+  }
+
+  async listLeashSessions(options: { limit?: number } = {}) {
+    return [...this.leashSessions.values()]
+      .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt))
+      .slice(0, options.limit ?? 500)
+      .map((row) => structuredClone(row));
+  }
+
+  async addActivity(rows: ActivityRow[]) {
+    this.activity.push(...structuredClone(rows));
+  }
+
+  async listActivity(options: {
+    sessionKey?: string;
+    agentId?: string;
+    kinds?: ActivityRow["kind"][];
+    since?: string;
+    limit?: number;
+  }) {
+    const since = options.since;
+    return this.activity
+      .filter((row) => !options.sessionKey || row.sessionKey === options.sessionKey)
+      .filter((row) => !options.agentId || row.agentId === options.agentId)
+      .filter((row) => !options.kinds?.length || options.kinds.includes(row.kind))
+      .filter((row) => !since || row.at > since)
+      .sort((a, b) => a.at.localeCompare(b.at))
+      .slice(-(options.limit ?? 1000))
+      .map((row) => structuredClone(row));
+  }
+
+  async sessionDecisions(agentId: string, sessionId: string | undefined, limit = 1000) {
+    return this.decisions
+      .filter((d) => d.agent.id === agentId && d.agent.sessionId === sessionId)
+      .sort((a, b) => a.at.localeCompare(b.at))
+      .slice(-limit)
+      .map(({ tokenId: _, ...d }) => structuredClone(d));
+  }
+
+  async sessionApprovals(agentId: string, sessionId: string | undefined) {
+    return [...this.approvals.values()]
+      .filter((a) => a.agent.id === agentId && a.agent.sessionId === sessionId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map((row) => ({
+        approval: this.publicApproval(row),
+        ...(row.decidedByUserId && { decidedByUserId: row.decidedByUserId }),
+      }));
+  }
+
+  async agentGrants(agentId: string) {
+    return [...this.grants.values()]
+      .filter((g) => g.agentId === agentId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map((row) => ({
+        grant: this.publicGrant(row),
+        ...(row.grantedByUserId && { grantedByUserId: row.grantedByUserId }),
+        ...(row.revokedByUserId && { revokedByUserId: row.revokedByUserId }),
+      }));
+  }
+
+  async eventsOfType(type: LeashEvent["type"], since: string, until?: string) {
+    return this.events
+      .filter((e) => e.type === type && e.at > since && (!until || e.at <= until))
+      .map((e) => structuredClone(e));
+  }
+
+  async agentTokenName(agentId: string) {
+    const tokenId = this.agents.get(agentId)?.tokenId;
+    return tokenId ? this.tokens.get(tokenId) : undefined;
   }
 }

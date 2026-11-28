@@ -76,6 +76,13 @@ export const reasons = {
       "A human can turn leash_kill_switch off in Flagsmith or the Leash console once it's safe.",
     ),
 
+  agentStopped: (agent: AgentRef, action: ActionInput, findings: Finding[], why?: string) =>
+    join(
+      `Blocked: ${agent.id} has been stopped in Leash${why ? ` (${why})` : ""}, so its risky actions are refused.`,
+      consequence(action, findings),
+      "A human can release it in the Leash console.",
+    ),
+
   denyMode: (agent: AgentRef, action: ActionInput, findings: Finding[], caps: CapabilityId[]) =>
     join(
       `Blocked: ${listOf(caps)} ${isAre(caps)} set to deny for ${agent.id}, so Leash refuses without asking.`,

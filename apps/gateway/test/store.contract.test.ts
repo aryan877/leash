@@ -210,4 +210,123 @@ describe.each(stores)("%s store", (_name, make) => {
       },
     ]);
   });
+
+  test("sessions: upsert widens times, adds counters, clears an end", async () => {
+    const store = await make();
+    const ref = { ...agent, sessionId: "s1", host: "mac", branch: "main" };
+    const key = `${agent.id}#s1`;
+    await store.touchLeashSession({ key, agent: ref, at: "2026-11-28T10:01:00.000Z", actions: 1 });
+    await store.touchLeashSession({
+      key,
+      agent: ref,
+      at: "2026-11-28T10:00:30.000Z",
+      startedAt: "2026-11-28T10:00:00.000Z",
+      endedAt: "2026-11-28T10:00:30.000Z",
+      lastAction: "ls",
+      risky: 1,
+      blocked: 1,
+    });
+    expect(await store.getLeashSession(key)).toEqual({
+      key,
+      agentId: agent.id,
+      sessionId: "s1",
+      agent: ref,
+      startedAt: "2026-11-28T10:00:00.000Z",
+      lastActivityAt: "2026-11-28T10:01:00.000Z",
+      endedAt: "2026-11-28T10:00:30.000Z",
+      lastAction: "ls",
+      actions: 1,
+      risky: 1,
+      blocked: 1,
+    });
+    await store.touchLeashSession({
+      key,
+      agent: ref,
+      at: "2026-11-28T10:02:00.000Z",
+      endedAt: null,
+    });
+    expect((await store.getLeashSession(key))?.endedAt).toBeUndefined();
+    expect((await store.listLeashSessions()).map((s) => s.key)).toEqual([key]);
+    expect((await store.getAgent(agent.id))?.agent.branch).toBe("main");
+  });
+
+  test("activity and session-scoped reads", async () => {
+    const store = await make();
+    const key = `${agent.id}#s1`;
+    await store.addActivity([
+      {
+        id: unique("act"),
+        sessionKey: key,
+        agentId: agent.id,
+        at: "2026-11-28T10:00:02.000Z",
+        kind: "action",
+        action,
+        latencyMs: 12,
+      },
+      {
+        id: unique("act"),
+        sessionKey: key,
+        agentId: agent.id,
+        at: "2026-11-28T10:00:01.000Z",
+        kind: "prompt",
+        prompt: "hi",
+      },
+      {
+        id: unique("act"),
+        agentId: agent.id,
+        at: "2026-11-28T10:00:03.000Z",
+        kind: "stop",
+        stopOn: true,
+        reason: "x",
+      },
+    ]);
+    expect((await store.listActivity({ sessionKey: key })).map((a) => a.kind)).toEqual([
+      "prompt",
+      "action",
+    ]);
+    expect(
+      await store.listActivity({ agentId: agent.id, kinds: ["stop"], limit: 1 }),
+    ).toMatchObject([{ kind: "stop", stopOn: true, reason: "x" }]);
+    const inSession = {
+      ...decision("d", "deny", "2026-11-28T10:00:04.000Z"),
+      agent: { ...agent, sessionId: "s1" },
+    };
+    await store.recordDecision(inSession);
+    await store.recordDecision(decision("d", "allow", "2026-11-28T10:00:05.000Z"));
+    expect((await store.sessionDecisions(agent.id, "s1")).map((d) => d.id)).toEqual([inSession.id]);
+    expect(await store.sessionDecisions(agent.id, undefined)).toHaveLength(1);
+    const pending: Approval = {
+      id: unique("apr"),
+      createdAt: "2026-11-28T10:00:06.000Z",
+      agent: { ...agent, sessionId: "s1" },
+      action,
+      findings: [finding],
+      status: "pending",
+    };
+    await store.createApproval(pending, `fp_${pending.id}`);
+    expect((await store.sessionApprovals(agent.id, "s1")).map((a) => a.approval.id)).toEqual([
+      pending.id,
+    ]);
+    expect(await store.sessionApprovals(agent.id, undefined)).toEqual([]);
+    const g: Grant = {
+      id: unique("grt"),
+      agentId: agent.id,
+      capability: "prod_db_write",
+      createdAt: "2026-11-28T10:00:07.000Z",
+      expiresAt: "2026-11-28T10:10:00.000Z",
+    };
+    await store.createGrant(g);
+    expect((await store.agentGrants(agent.id)).map((x) => x.grant.id)).toEqual([g.id]);
+    const kill = unique("evt");
+    await store.insertEvent({
+      type: "kill",
+      id: kill,
+      at: "2026-11-28T10:00:08.000Z",
+      kill: { on: true },
+    });
+    expect((await store.eventsOfType("kill", "2026-11-28T10:00:00.000Z")).map((e) => e.id)).toEqual(
+      [kill],
+    );
+    expect(await store.eventsOfType("kill", "2026-11-28T10:00:09.000Z")).toEqual([]);
+  });
 });

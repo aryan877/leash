@@ -1,4 +1,6 @@
 import type {
+  ActionInput,
+  AgentRef,
   AgentSummary,
   Approval,
   CapabilityId,
@@ -44,6 +46,50 @@ export interface SessionChange {
   criticalAttempts?: number;
   tasksCompleted?: number;
   completed?: boolean;
+}
+
+/** One agent session as the sidebar shows it (table leash_session). */
+export interface SessionRow {
+  key: string;
+  agentId: string;
+  sessionId?: string;
+  agent: AgentRef;
+  startedAt: string;
+  lastActivityAt: string;
+  endedAt?: string;
+  lastAction?: string;
+  actions: number;
+  risky: number;
+  blocked: number;
+}
+
+/** What happened in a session that isn't a decision, approval, grant or event (session_activity). */
+export interface ActivityRow {
+  id: string;
+  /** Null for agent-wide rows (a per-agent stop applies to all its sessions). */
+  sessionKey?: string;
+  agentId: string;
+  at: string;
+  kind: "action" | "prompt" | "session_start" | "session_end" | "stop";
+  action?: ActionInput;
+  prompt?: string;
+  latencyMs?: number;
+  stopOn?: boolean;
+  reason?: string;
+  actorUserId?: string;
+}
+
+/** An upsert of one session: timestamps widen, counters add, endedAt null clears it. */
+export interface SessionTouch {
+  key: string;
+  agent: AgentRef;
+  at: string;
+  startedAt?: string;
+  endedAt?: string | null;
+  lastAction?: string;
+  actions?: number;
+  risky?: number;
+  blocked?: number;
 }
 
 /**
@@ -105,4 +151,40 @@ export interface Store {
 
   /** Display name of a console user, for "approved by …". */
   userName(userId: string): Promise<string | undefined>;
+
+  // Sessions (v3)
+
+  /** Upserts the session (and the agent's last-seen time and token). */
+  touchLeashSession(touch: SessionTouch, tokenId?: string): Promise<void>;
+  getLeashSession(key: string): Promise<SessionRow | undefined>;
+  /** Most recently active first. */
+  listLeashSessions(options?: { limit?: number }): Promise<SessionRow[]>;
+  addActivity(rows: ActivityRow[]): Promise<void>;
+  /** Chronological. */
+  listActivity(options: {
+    sessionKey?: string;
+    agentId?: string;
+    kinds?: ActivityRow["kind"][];
+    since?: string;
+    limit?: number;
+  }): Promise<ActivityRow[]>;
+  /** Decisions of one session (`sessionId` undefined = the agent's session-less ones), oldest first. */
+  sessionDecisions(
+    agentId: string,
+    sessionId: string | undefined,
+    limit?: number,
+  ): Promise<Decision[]>;
+  /** Approvals of one session with who decided them, oldest first. */
+  sessionApprovals(
+    agentId: string,
+    sessionId: string | undefined,
+  ): Promise<{ approval: Approval; decidedByUserId?: string }[]>;
+  /** An agent's grants with who granted and revoked them, oldest first. */
+  agentGrants(
+    agentId: string,
+  ): Promise<{ grant: Grant; grantedByUserId?: string; revokedByUserId?: string }[]>;
+  /** Events of one type in a time window, oldest first. */
+  eventsOfType(type: LeashEvent["type"], since: string, until?: string): Promise<LeashEvent[]>;
+  /** Name of the agent token the agent last authenticated with. */
+  agentTokenName(agentId: string): Promise<string | undefined>;
 }

@@ -54,10 +54,26 @@ export class FakeFlagsmith implements FlagsProvider, FlagsmithControl {
     return this.overrides.get(agentId)?.has(flagFor(id)) ?? false;
   }
 
+  /** Per-agent stops: identity overrides of the kill switch, with their value (the reason). */
+  readonly stopped = new Map<string, string>();
+  readonly traits = new Map<string, Record<string, string | number | boolean>>();
+
   async getAgentFlags(agent: AgentIdentity): Promise<AgentFlags> {
     this.evaluations.push(agent);
     if (this.down) throw new FlagsUnavailableError("Flagsmith is down (fake)");
+    this.traits.set(agent.id, {
+      ...this.traits.get(agent.id),
+      tool: agent.tool,
+      ...(agent.repo && { repo: agent.repo }),
+    });
     return toAgentFlags((name) => {
+      if (name === KILL_SWITCH_FLAG && this.stopped.has(agent.id)) {
+        return {
+          enabled: true,
+          value: this.stopped.get(agent.id),
+          reason: "TARGETING_MATCH; segment=identity_overrides",
+        };
+      }
       if (name === KILL_SWITCH_FLAG)
         return { enabled: this.kill.on, value: this.kill.reason ?? "", reason: "STATIC" };
       const base = this.defaults_.get(name);
@@ -125,6 +141,19 @@ export class FakeFlagsmith implements FlagsProvider, FlagsmithControl {
   async setCapability(flag: string, change: { enabled: boolean; value: string }) {
     if (this.down || this.failWrites) throw new Error("Flagsmith write failed (fake)");
     this.defaults_.set(flag, { enabled: change.enabled, value: change.value });
+  }
+
+  async identity(agentId: string) {
+    const traits = this.traits.get(agentId);
+    return traits
+      ? { traits, url: `http://flagsmith.test/project/1/environment/env/users/${agentId}/1` }
+      : null;
+  }
+
+  async stopAgent(agentId: string, on: boolean, reason?: string) {
+    if (this.down || this.failWrites) throw new Error("Flagsmith write failed (fake)");
+    if (on) this.stopped.set(agentId, reason ?? "Stopped in Leash");
+    else this.stopped.delete(agentId);
   }
 
   async reportHealth(input: { feature: string; status: "healthy" | "unhealthy"; reason: string }) {

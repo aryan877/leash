@@ -48,6 +48,12 @@ export interface FlagsmithControl {
   unhealthyFeatures?(): Promise<{ feature: string; since: string }[]>;
   /** Sets a flag's environment default: enabled and remote value. */
   setCapability?(flag: string, change: { enabled: boolean; value: string }): Promise<void>;
+  /** The agent's Flagsmith identity: traits and a dashboard deep link; null if never seen. */
+  identity?(
+    agentId: string,
+  ): Promise<{ traits: Record<string, string | number | boolean>; url: string } | null>;
+  /** Per-agent stop: an identity override turning the kill switch on for one agent (or removing it). */
+  stopAgent?(agentId: string, on: boolean, reason?: string): Promise<void>;
 }
 
 const toKill = (state: { enabled: boolean; value: string | null; updatedAt: string | null }) => ({
@@ -85,6 +91,22 @@ export function adminControl(
     urls: admin.urls,
     async setCapability(flag, change) {
       await admin.setFeatureState(flag, change);
+    },
+    async identity(agentId) {
+      const traits = await admin.listTraits(agentId);
+      const identityId = await admin.findIdentity(agentId);
+      if (traits === null || identityId === null) return null;
+      return { traits, url: admin.urls.identity(agentId, identityId) };
+    },
+    async stopAgent(agentId, on, reason) {
+      if (on) {
+        await admin.setIdentityOverride(agentId, KILL_SWITCH_FLAG, {
+          enabled: true,
+          value: reason?.trim() || "Stopped in Leash",
+        });
+      } else {
+        await admin.deleteIdentityOverride(agentId, KILL_SWITCH_FLAG);
+      }
     },
 
     async autonomy() {
