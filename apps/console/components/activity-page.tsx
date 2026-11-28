@@ -1,10 +1,8 @@
 "use client";
 
-import { type Approval, flagFor, KILL_SWITCH_FLAG, type LeashEvent } from "@leash/core";
+import { flagFor, type LeashEvent } from "@leash/core";
 import {
   ArrowUpRightIcon,
-  CheckIcon,
-  HandIcon,
   HistoryIcon,
   type IconProps,
   KeyIcon,
@@ -12,7 +10,6 @@ import {
   PowerIcon,
   ResetIcon,
   TimerIcon,
-  XIcon,
 } from "@leash/icons";
 import {
   Avatar,
@@ -21,37 +18,41 @@ import {
   cn,
   EmptyState,
   formatClock,
-  HighlightedText,
-  RelativeTime,
   SegmentedControl,
   Skeleton,
 } from "@leash/ui";
 import type { ComponentType } from "react";
 import { type ReactNode, useMemo, useState } from "react";
 import { type Actor, useActors } from "@/lib/actors";
-import {
-  capabilityLabels,
-  describeAction,
-  evidenceOf,
-  flagsmithLinks,
-  uniqueCapabilities,
-} from "@/lib/format";
+import { flagsmithLinks } from "@/lib/format";
 import { useLeash } from "@/lib/store";
-import { CapabilityChips } from "./capability";
 import { systemView } from "./flagsmith";
+import { type Incident, IncidentRow, incidentsFrom } from "./incident";
 import { Page, PageHeader } from "./page";
 
-type AuditEvent = Exclude<LeashEvent, { type: "decision" | "activity" }>;
-type Filter = "all" | "approval" | "grant" | "kill" | "flagsmith";
+type RuleEvent = Extract<LeashEvent, { type: "grant" | "kill" | "flagsmith" | "health" }>;
+type Filter = "all" | "agents" | "people" | "flagsmith";
 
-/** Kill-switch flips made in Flagsmith count as kill-switch history too. */
-const matches = (e: AuditEvent, filter: Filter) => {
-  if (filter === "all") return true;
-  if (filter === "kill") {
-    return e.type === "kill" || (e.type === "flagsmith" && e.change.feature === KILL_SWITCH_FLAG);
+type Item =
+  | { kind: "incident"; id: string; at: string; incident: Incident }
+  | { kind: "event"; id: string; at: string; event: RuleEvent };
+
+const category = (item: Item): Exclude<Filter, "all"> => {
+  if (item.kind === "incident") return "agents";
+  const e = item.event;
+  return e.type === "flagsmith" || e.type === "health" ? "flagsmith" : "people";
+};
+
+/** A grant an approval created is already told by that request; its expiry is still news. */
+const isRuleEvent = (e: LeashEvent): e is RuleEvent => {
+  if (e.type === "grant") {
+    return (
+      !e.grant.approvalId ||
+      !!e.grant.revokedAt ||
+      Date.parse(e.at) >= Date.parse(e.grant.expiresAt)
+    );
   }
-  if (filter === "flagsmith") return e.type === "flagsmith" || e.type === "health";
-  return e.type === filter;
+  return e.type === "kill" || e.type === "flagsmith" || e.type === "health";
 };
 
 type Tone = "green" | "amber" | "red" | "blue" | "gray";
@@ -88,78 +89,8 @@ function ActorName({ actor, fallback }: { actor: Actor | null; fallback?: string
   );
 }
 
-function approvalEntry(a: Approval, actor: Actor | null): Entry {
-  const who = <Mono>{a.agent.id}</Mono>;
-  const what = capabilityLabels(a.findings).toLowerCase();
-  const caps = uniqueCapabilities(a.findings).join(", ");
-  const command = (
-    <HighlightedText
-      text={describeAction(a.action).text}
-      highlights={evidenceOf(a.findings)}
-      tone="amber"
-      focusWithin={48}
-      className="block truncate font-mono text-12 text-gray-900"
-    />
-  );
-  switch (a.status) {
-    case "pending":
-      return {
-        icon: HandIcon,
-        tone: "amber",
-        title: (
-          <>
-            {who} asked to {what}
-          </>
-        ),
-        detail: (
-          <>
-            {command}
-            <CapabilityChips findings={a.findings} className="mt-1.5" />
-          </>
-        ),
-      };
-    case "approved":
-      return {
-        icon: CheckIcon,
-        tone: "green",
-        title: (
-          <>
-            <ActorName actor={actor} fallback={a.decidedBy} /> approved <Mono>{caps}</Mono> for{" "}
-            {who}
-            {a.grantMinutes ? <> · {a.grantMinutes} min</> : null}
-          </>
-        ),
-        detail: command,
-      };
-    case "denied":
-      return {
-        icon: XIcon,
-        tone: "red",
-        title: (
-          <>
-            <ActorName actor={actor} fallback={a.decidedBy} /> denied <Mono>{caps}</Mono> for {who}
-          </>
-        ),
-        detail: command,
-      };
-    case "expired":
-      return {
-        icon: TimerIcon,
-        tone: "gray",
-        title: (
-          <>
-            Nobody answered {who} in time; <Mono>{caps}</Mono> was refused
-          </>
-        ),
-        detail: command,
-      };
-  }
-}
-
-function describe(e: AuditEvent, actor: Actor | null): Entry {
+function describe(e: RuleEvent, actor: Actor | null): Entry {
   switch (e.type) {
-    case "approval":
-      return approvalEntry(e.approval, actor);
     case "grant": {
       const g = e.grant;
       const flag = <Mono>{flagFor(g.capability)}</Mono>;
@@ -263,40 +194,41 @@ function dayLabel(iso: string) {
   return d.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
 }
 
-export function AuditPage() {
-  const { events, flagsmithUrl, ready } = useLeash();
+export function ActivityPage() {
+  const { events, approvals, flagsmithUrl, ready } = useLeash();
   const actors = useActors();
   const [filter, setFilter] = useState<Filter>("all");
   const links = flagsmithLinks(flagsmithUrl);
 
-  const audit = useMemo(
-    () => events.filter((e): e is AuditEvent => e.type !== "decision" && e.type !== "activity"),
-    [events],
-  );
+  const items = useMemo<Item[]>(() => {
+    const incidents = incidentsFrom(events, approvals).map(
+      (incident): Item => ({ kind: "incident", id: incident.id, at: incident.at, incident }),
+    );
+    const rules = events
+      .filter(isRuleEvent)
+      .map((event): Item => ({ kind: "event", id: event.id, at: event.at, event }));
+    return [...incidents, ...rules].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  }, [events, approvals]);
   const counts = useMemo(() => {
-    const c = { all: audit.length, approval: 0, grant: 0, kill: 0, flagsmith: 0 };
-    for (const e of audit) {
-      for (const f of ["approval", "grant", "kill", "flagsmith"] as const) {
-        if (matches(e, f)) c[f]++;
-      }
-    }
+    const c = { all: items.length, agents: 0, people: 0, flagsmith: 0 };
+    for (const item of items) c[category(item)]++;
     return c;
-  }, [audit]);
-  const shown = audit.filter((e) => matches(e, filter));
+  }, [items]);
+  const shown = filter === "all" ? items : items.filter((i) => category(i) === filter);
 
-  const groups: { day: string; items: AuditEvent[] }[] = [];
-  for (const e of shown) {
-    const day = dayLabel(e.at);
+  const groups: { day: string; items: Item[] }[] = [];
+  for (const item of shown) {
+    const day = dayLabel(item.at);
     const last = groups.at(-1);
-    if (last?.day === day) last.items.push(e);
-    else groups.push({ day, items: [e] });
+    if (last?.day === day) last.items.push(item);
+    else groups.push({ day, items: [item] });
   }
 
   return (
-    <Page className="max-w-[960px]">
+    <Page className="max-w-[960px]" crumb="Activity">
       <PageHeader
-        title="Audit"
-        description="Approvals, grants, kill-switch flips, changes made directly in Flagsmith and Feature Health reports, newest first. Flagsmith's own audit log is the record of who changed what."
+        title="Activity"
+        description="Every risky thing an agent tried and how it ended, plus every change to who may do what, made here or in Flagsmith."
         actions={
           links ? (
             <Button asChild variant="secondary">
@@ -311,14 +243,13 @@ export function AuditPage() {
 
       <SegmentedControl<Filter>
         className="mb-6 max-w-full overflow-x-auto [scrollbar-width:none]"
-        label="Filter events"
+        label="Filter activity"
         value={filter}
         onValueChange={setFilter}
         options={[
           { value: "all", label: "All", count: counts.all },
-          { value: "approval", label: "Approvals", count: counts.approval },
-          { value: "grant", label: "Grants", count: counts.grant },
-          { value: "kill", label: "Kill switch", count: counts.kill },
+          { value: "agents", label: "Agents", count: counts.agents },
+          { value: "people", label: "Grants & kill switch", count: counts.people },
           { value: "flagsmith", label: "Flagsmith", count: counts.flagsmith },
         ]}
       />
@@ -333,58 +264,63 @@ export function AuditPage() {
         <Card>
           <EmptyState
             icon={<HistoryIcon />}
-            title="Nothing to audit yet"
-            description="Approvals, grants and kill-switch changes will show up here."
+            title="Nothing yet"
+            description="When an agent tries something risky, or someone changes a rule, it shows up here."
           />
         </Card>
       ) : (
         <div className="flex flex-col gap-8">
           {groups.map((g) => (
             <section key={g.day}>
-              <h2 className="mb-3 font-medium text-13 text-gray-900">{g.day}</h2>
-              <ol className="relative">
-                <span
-                  className="absolute top-3 bottom-3 left-[13px] w-px bg-gray-alpha-400"
-                  aria-hidden
-                />
-                {g.items.map((e) => {
-                  const entry = describe(e, actors.event(e));
-                  const Icon = entry.icon;
-                  return (
-                    <li key={e.id} className="relative flex gap-4 py-2.5">
-                      <span
-                        className={cn(
-                          "relative z-10 inline-flex size-7 shrink-0 items-center justify-center rounded-full ring-4 ring-background-200",
-                          toneClass[entry.tone],
-                        )}
-                      >
-                        <Icon className="size-3.5" aria-hidden />
-                      </span>
-                      <div className="min-w-0 flex-1 pt-1">
-                        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
-                          <p className="min-w-0 text-14 text-gray-900">{entry.title}</p>
-                          <span className="tabular shrink-0 text-12 text-gray-800">
-                            <span className="font-mono text-gray-900">{formatClock(e.at)}</span>
-                            {" · "}
-                            <RelativeTime date={e.at} />
-                          </span>
-                        </div>
-                        {entry.detail ? (
-                          <div className="mt-1 min-w-0 text-13 text-gray-800">{entry.detail}</div>
-                        ) : null}
-                      </div>
+              <h2 className="mb-2 font-medium text-13 text-fg-2">{g.day}</h2>
+              <ol className="flex flex-col gap-px">
+                {g.items.map((item) =>
+                  item.kind === "incident" ? (
+                    <li key={item.id}>
+                      <IncidentRow incident={item.incident} />
                     </li>
-                  );
-                })}
+                  ) : (
+                    <RuleRow key={item.id} event={item.event} actor={actors.event(item.event)} />
+                  ),
+                )}
               </ol>
             </section>
           ))}
         </div>
       )}
-      <p className="mt-10 text-12 text-gray-800">
-        Showing the {audit.length} most recent events the gateway kept. Agents are Flagsmith
-        identities, so Flagsmith's audit log can be filtered by the same names.
+      <p className="mt-10 text-12 text-fg-3">
+        The {events.length} most recent events the gateway kept. Agents are Flagsmith identities, so
+        Flagsmith's audit log can be filtered by the same names.
       </p>
     </Page>
+  );
+}
+
+function RuleRow({ event: e, actor }: { event: RuleEvent; actor: Actor | null }) {
+  const entry = describe(e, actor);
+  const Icon = entry.icon;
+  return (
+    <li className="flex gap-3 rounded-lg px-3 py-3">
+      <span
+        className={cn(
+          "inline-flex size-7 shrink-0 items-center justify-center rounded-lg",
+          toneClass[entry.tone],
+        )}
+      >
+        <Icon className="size-3.5" aria-hidden />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-start gap-2">
+          <p className="min-w-0 flex-1 text-pretty text-13 text-fg-2">{entry.title}</p>
+          <time
+            dateTime={e.at}
+            className="tabular hidden h-6 shrink-0 items-center font-mono text-12 text-fg-3 sm:flex"
+          >
+            {formatClock(e.at, false)}
+          </time>
+        </div>
+        {entry.detail ? <div className="mt-0.5 text-12 text-fg-3">{entry.detail}</div> : null}
+      </div>
+    </li>
   );
 }

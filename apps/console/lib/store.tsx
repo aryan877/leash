@@ -134,7 +134,7 @@ export interface Toast {
   title: string;
   description?: string;
   tone: "default" | "success" | "error" | "warning";
-  /** Org-relative path, e.g. "/approvals". */
+  /** Org-relative path, e.g. "/activity". */
   href?: string;
 }
 
@@ -367,7 +367,7 @@ export function LeashProvider({ org, children }: { org: string; children: ReactN
           tone: "warning",
           title: `${event.health.feature} marked unhealthy`,
           description: healthText(event.health),
-          href: "/audit",
+          href: "/activity",
         });
       }
       if (event.type === "approval" && event.approval.status === "pending") {
@@ -375,7 +375,7 @@ export function LeashProvider({ org, children }: { org: string; children: ReactN
           tone: "warning",
           title: `${agentName(event.approval.agent.id).name} is asking`,
           description: capabilityLabels(event.approval.findings),
-          href: "/approvals",
+          href: `?approval=${encodeURIComponent(event.approval.id)}`,
         });
       }
     };

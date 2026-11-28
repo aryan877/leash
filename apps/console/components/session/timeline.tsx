@@ -1,9 +1,8 @@
 "use client";
 
-import { type Approval, flagFor, type TimelineItem } from "@leash/core";
+import { type Approval, type Decision, flagFor, type TimelineItem } from "@leash/core";
 import {
   ArrowDownIcon,
-  CheckCircleIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -18,18 +17,20 @@ import {
   StopIcon,
   TerminalIcon,
   TimerIcon,
-  XCircleIcon,
 } from "@leash/icons";
-import { cn, formatClock, HighlightedText, Person, Skeleton } from "@leash/ui";
+import { cn, formatClock, Person, Skeleton } from "@leash/ui";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { describeAction, evidenceOf } from "@/lib/format";
+import { describeAction } from "@/lib/format";
 import { usePlatform } from "@/lib/platform";
 import { useLeash } from "@/lib/store";
-import { ApprovalCard, ApprovalOutcome, outcomeIcon } from "../approval-card";
-import { FlagsmithReasonChip } from "../flagsmith";
+import { ApprovalCard } from "../approval-card";
+import { IncidentBlock } from "../incident";
 
 type Action = Extract<TimelineItem, { type: "action" }>;
-type Entry = TimelineItem | { type: "actions"; id: string; items: Action[] };
+type Entry =
+  | Exclude<TimelineItem, { type: "decision" }>
+  | { type: "decision"; id: string; at: string; decision: Decision }
+  | { type: "actions"; id: string; items: Action[] };
 
 const actionIcon = (kind: Action["action"]["kind"]) =>
   ({
@@ -40,8 +41,12 @@ const actionIcon = (kind: Action["action"]["kind"]) =>
     mcp: PlugIcon,
   })[kind] ?? TerminalIcon;
 
-/** Consecutive ordinary actions fold into one row; the agent's own "ask" decisions are shown by their approval. */
+/**
+ * Consecutive ordinary actions fold into one row. A request is one entry from ask to answer: its
+ * "ask" decision and the decision after the answer are shown by the request itself.
+ */
 function group(items: TimelineItem[]): Entry[] {
+  const requests = new Set(items.flatMap((i) => (i.type === "approval" ? [i.approval.id] : [])));
   const out: Entry[] = [];
   let run: Action[] = [];
   const flush = () => {
@@ -54,13 +59,30 @@ function group(items: TimelineItem[]): Entry[] {
       run.push(item);
       continue;
     }
-    if (item.type === "decision" && item.decision.outcome === "ask") continue;
+    if (item.type === "decision") {
+      const d = item.decision;
+      if (d.outcome === "ask" || (d.approvalId && requests.has(d.approvalId))) continue;
+      if (d.findings.length === 0) {
+        run.push({ type: "action", id: item.id, at: item.at, action: d.action });
+        continue;
+      }
+    }
     flush();
     out.push(item);
   }
   flush();
   return out;
 }
+
+/** The decision the agent got back after a request was answered. */
+const finalDecisions = (items: TimelineItem[]) =>
+  new Map(
+    items.flatMap((i) =>
+      i.type === "decision" && i.decision.approvalId && i.decision.outcome !== "ask"
+        ? [[i.decision.approvalId, i.decision] as const]
+        : [],
+    ),
+  );
 
 function Row({
   icon,
@@ -157,7 +179,15 @@ function Divider({ children }: { children: ReactNode }) {
   );
 }
 
-function Item({ entry, approvals }: { entry: Entry; approvals: Map<string, Approval> }) {
+function Item({
+  entry,
+  approvals,
+  decisions,
+}: {
+  entry: Entry;
+  approvals: Map<string, Approval>;
+  decisions: Map<string, Decision>;
+}) {
   const { members } = usePlatform();
   const byUser = (id?: string) => {
     const m = id ? members.find((x) => x.userId === id) : undefined;
@@ -184,33 +214,18 @@ function Item({ entry, approvals }: { entry: Entry; approvals: Map<string, Appro
       );
     case "decision": {
       const d = entry.decision;
-      const allowed = d.outcome === "allow";
-      const view = describeAction(d.action);
       return (
-        <Row
-          icon={
-            allowed ? (
-              <CheckCircleIcon size={14} className="text-allowed" />
-            ) : (
-              <XCircleIcon size={14} className="text-blocked" />
-            )
-          }
-          at={d.at}
-        >
-          <HighlightedText
-            text={view.text}
-            highlights={evidenceOf(d.findings)}
-            tone={allowed ? "green" : "red"}
-            focusWithin={64}
-            className="block truncate font-mono text-mono text-fg"
-          />
-          <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
-            <FlagsmithReasonChip decision={d} />
-            <span className={cn("min-w-0 truncate text-12", allowed ? "text-fg-3" : "text-fg-2")}>
-              {d.reason}
-            </span>
-          </div>
-        </Row>
+        <IncidentBlock
+          incident={{
+            id: d.id,
+            at: d.at,
+            agent: d.agent,
+            action: d.action,
+            findings: d.findings,
+            outcome: d.outcome === "allow" ? "allowed" : "blocked",
+            decision: d,
+          }}
+        />
       );
     }
     case "approval": {
@@ -223,9 +238,18 @@ function Item({ entry, approvals }: { entry: Entry; approvals: Map<string, Appro
         );
       }
       return (
-        <Row icon={outcomeIcon(a)} at={a.decidedAt ?? entry.at}>
-          <ApprovalOutcome approval={a} bare />
-        </Row>
+        <IncidentBlock
+          incident={{
+            id: a.id,
+            at: a.decidedAt ?? entry.at,
+            agent: a.agent,
+            action: a.action,
+            findings: a.findings,
+            outcome: a.status,
+            approval: a,
+            decision: decisions.get(a.id),
+          }}
+        />
       );
     }
     case "grant": {
@@ -304,6 +328,7 @@ export function Timeline({ items }: { items: TimelineItem[] | null }) {
 
   const byId = useMemo(() => new Map(approvals.map((a) => [a.id, a])), [approvals]);
   const entries = useMemo(() => group(items ?? []), [items]);
+  const decisions = useMemo(() => finalDecisions(items ?? []), [items]);
 
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -341,7 +366,7 @@ export function Timeline({ items }: { items: TimelineItem[] | null }) {
               ))}
             </div>
           ) : (
-            entries.map((e) => <Item key={e.id} entry={e} approvals={byId} />)
+            entries.map((e) => <Item key={e.id} entry={e} approvals={byId} decisions={decisions} />)
           )}
         </div>
       </div>

@@ -61,6 +61,8 @@ export interface SegmentedOption<T extends string> {
   value: T;
   label: ReactNode;
   count?: number;
+  /** Tints the segment while selected, for options that mean a status. */
+  tone?: "green" | "amber" | "red";
 }
 
 export interface SegmentedControlProps<T extends string> {
@@ -68,8 +70,17 @@ export interface SegmentedControlProps<T extends string> {
   onValueChange: (value: T) => void;
   options: readonly SegmentedOption<T>[];
   label: string;
+  disabled?: boolean;
+  /** Tooltip for the whole control, e.g. why it's disabled. */
+  title?: string;
   className?: string;
 }
+
+const segmentTone = {
+  green: "bg-green-200 text-green-900 shadow-[inset_0_0_0_1px_var(--ds-green-400)]",
+  amber: "bg-amber-200 text-amber-900 shadow-[inset_0_0_0_1px_var(--ds-amber-400)]",
+  red: "bg-red-200 text-red-900 shadow-[inset_0_0_0_1px_var(--ds-red-400)]",
+};
 
 /** Geist-style filter tabs. */
 export function SegmentedControl<T extends string>({
@@ -77,14 +88,19 @@ export function SegmentedControl<T extends string>({
   onValueChange,
   options,
   label,
+  disabled,
+  title,
   className,
 }: SegmentedControlProps<T>) {
   return (
     <div
       role="radiogroup"
       aria-label={label}
+      aria-disabled={disabled || undefined}
+      title={title}
       className={cn(
         "inline-flex h-8 items-center gap-0.5 rounded-md bg-background-100 p-0.5 shadow-[0_0_0_1px_var(--ds-gray-alpha-400)]",
+        disabled && "cursor-not-allowed opacity-70",
         className,
       )}
     >
@@ -97,10 +113,16 @@ export function SegmentedControl<T extends string>({
             type="button"
             role="radio"
             aria-checked={active}
+            disabled={disabled}
             onClick={() => onValueChange(o.value)}
             className={cn(
-              "focus-ring inline-flex h-full items-center gap-1.5 whitespace-nowrap rounded-[5px] px-2.5 font-medium text-13 transition-colors",
-              active ? "bg-gray-alpha-300 text-gray-1000" : "text-gray-900 hover:text-gray-1000",
+              // Disabled segments let the hover through, so the group's tooltip still shows.
+              "focus-ring inline-flex h-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[5px] px-2.5 font-medium text-13 transition-colors disabled:pointer-events-none",
+              active
+                ? o.tone
+                  ? segmentTone[o.tone]
+                  : "bg-gray-alpha-300 text-gray-1000"
+                : "text-gray-900 hover:text-gray-1000",
             )}
           >
             {o.label}

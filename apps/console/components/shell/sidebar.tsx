@@ -4,14 +4,12 @@ import { authClient } from "@leash/auth/client";
 import { type Role, roleLabels } from "@leash/auth/permissions";
 import type { SessionSummary } from "@leash/core";
 import {
+  ActivityIcon,
   ArrowLeftIcon,
   CheckIcon,
-  ChevronDownIcon,
-  ChevronRightIcon,
   ChevronUpDownIcon,
   FlagIcon,
   FlaskIcon,
-  HistoryIcon,
   InboxIcon,
   KeyboardIcon,
   KeyIcon,
@@ -21,6 +19,7 @@ import {
   PowerIcon,
   SearchIcon,
   SettingsIcon,
+  ShieldIcon,
   SidebarLeftIcon,
   SlidersIcon,
   UsersIcon,
@@ -188,45 +187,45 @@ function SessionRow({ session, active }: { session: SessionSummary; active: bool
   );
 }
 
+const RECENT_SHOWN = 6;
+
 function Group({
   title,
-  count,
-  children,
-  collapsible = false,
-  defaultOpen = true,
+  tone,
+  sessions,
+  row,
+  cap,
 }: {
   title: string;
-  count: number;
-  children: ReactNode;
-  collapsible?: boolean;
-  defaultOpen?: boolean;
+  tone?: string;
+  sessions: SessionSummary[];
+  row: (s: SessionSummary) => ReactNode;
+  cap?: number;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
-  if (count === 0) return null;
-  const header = (
-    <>
-      <span className="flex-1 text-left">{title}</span>
-      <span className="tabular text-fg-3">{count}</span>
-      {collapsible ? open ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} /> : null}
-    </>
-  );
+  const [all, setAll] = useState(false);
+  if (sessions.length === 0) return null;
+  const shown = cap && !all ? sessions.slice(0, cap) : sessions;
   return (
     <section className="mt-4">
-      {collapsible ? (
+      <h3
+        className={cn(
+          "flex h-6 items-center gap-1.5 px-2 font-medium text-11 uppercase tracking-[0.06em]",
+          tone ?? "text-fg-3",
+        )}
+      >
+        <span className="flex-1">{title}</span>
+        <span className="tabular">{sessions.length}</span>
+      </h3>
+      <div className="mt-0.5 flex flex-col gap-px">{shown.map(row)}</div>
+      {shown.length < sessions.length ? (
         <button
           type="button"
-          onClick={() => setOpen((o) => !o)}
-          aria-expanded={open}
-          className="focus-ring flex h-6 w-full items-center gap-1.5 rounded-md px-2 font-medium text-11 text-fg-3 uppercase tracking-[0.06em] hover:text-fg-2"
+          onClick={() => setAll(true)}
+          className="focus-ring mt-0.5 h-7 w-full rounded-lg px-2 text-left text-12 text-fg-3 hover:bg-hover hover:text-fg-2"
         >
-          {header}
+          Show {sessions.length - shown.length} more
         </button>
-      ) : (
-        <h3 className="flex h-6 items-center gap-1.5 px-2 font-medium text-11 text-fg-3 uppercase tracking-[0.06em]">
-          {header}
-        </h3>
-      )}
-      {open ? <div className="mt-0.5 flex flex-col gap-px">{children}</div> : null}
+      ) : null}
     </section>
   );
 }
@@ -287,26 +286,25 @@ function Sessions() {
   );
   return (
     <>
-      <Group title="Waiting on you" count={groups.waiting.length}>
-        {groups.waiting.map(row)}
-      </Group>
-      <Group title="Running" count={groups.running.length}>
-        {groups.running.map(row)}
-      </Group>
-      <Group title="Quiet" count={groups.quiet.length} collapsible defaultOpen={false}>
-        {groups.quiet.map(row)}
-      </Group>
+      <Group title="Waiting on you" tone="text-waiting" sessions={groups.waiting} row={row} />
+      <Group title="Working now" sessions={groups.running} row={row} />
+      <Group title="Earlier" sessions={groups.quiet} row={row} cap={RECENT_SHOWN} />
     </>
   );
 }
 
+/** The pages every member uses; the Inbox is `""`. */
+export const mainNav = [
+  { path: "", label: "Inbox", icon: InboxIcon },
+  { path: "/activity", label: "Activity", icon: ActivityIcon },
+  { path: "/rules", label: "Rules", icon: ShieldIcon },
+  { path: "/experiment", label: "Experiment", icon: FlaskIcon },
+] as const;
+
 export const settingsNav = [
   { path: "/settings/general", label: "General", icon: SlidersIcon },
   { path: "/settings/members", label: "Members", icon: UsersIcon },
-  { path: "/settings/tokens", label: "Agent tokens", icon: KeyIcon },
-  { path: "/settings/policies", label: "Policies", icon: SettingsIcon },
-  { path: "/settings/autonomy", label: "Autonomy", icon: FlaskIcon },
-  { path: "/settings/audit", label: "Audit", icon: HistoryIcon },
+  { path: "/settings/tokens", label: "Install & tokens", icon: KeyIcon },
   { path: "/settings/flagsmith", label: "Flagsmith", icon: FlagIcon },
 ] as const;
 
@@ -320,7 +318,7 @@ function SettingsNav() {
         className="focus-ring mb-2 flex h-8 items-center gap-2 rounded-lg px-2 text-13 text-fg-2 transition-colors duration-150 hover:bg-hover hover:text-fg"
       >
         <ArrowLeftIcon size={14} />
-        Back to inbox
+        Back
       </Link>
       <h3 className="flex h-6 items-center px-2 font-medium text-11 text-fg-3 uppercase tracking-[0.06em]">
         Settings
@@ -484,13 +482,18 @@ export function Sidebar() {
           <SettingsNav />
         ) : (
           <>
-            <NavRow
-              href={href("")}
-              icon={<InboxIcon size={16} />}
-              label="Inbox"
-              active={pathname === href("")}
-              count={pending.length}
-            />
+            <nav aria-label="Main" className="flex flex-col gap-px">
+              {mainNav.map(({ path, label, icon: Icon }) => (
+                <NavRow
+                  key={path}
+                  href={href(path)}
+                  icon={<Icon size={16} />}
+                  label={label}
+                  active={pathname === href(path)}
+                  count={path === "" ? pending.length : undefined}
+                />
+              ))}
+            </nav>
             <Sessions />
           </>
         )}
@@ -499,9 +502,6 @@ export function Sidebar() {
         <UserMenu />
         <FooterButton href={href("/settings/general")} label="Settings">
           <SettingsIcon size={16} />
-        </FooterButton>
-        <FooterButton href={href("/settings/members")} label="Members">
-          <UsersIcon size={16} />
         </FooterButton>
         <FooterButton label="Keyboard shortcuts (?)" onClick={() => setHelpOpen(true)}>
           <KeyboardIcon size={16} />

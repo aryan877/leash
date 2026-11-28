@@ -1,20 +1,9 @@
 "use client";
 
 import { type Approval, capabilities, type Decision, flagFor } from "@leash/core";
-import { CheckIcon, HandIcon, HourglassIcon, LockIcon, TimerIcon, XIcon } from "@leash/icons";
-import {
-  Button,
-  CodeBlock,
-  cn,
-  formatClock,
-  formatCountdown,
-  Kbd,
-  Person,
-  RelativeTime,
-  useNow,
-} from "@leash/ui";
+import { HandIcon, HourglassIcon, LockIcon, XIcon } from "@leash/icons";
+import { Button, CodeBlock, cn, formatCountdown, Kbd, RelativeTime, useNow } from "@leash/ui";
 import { type ReactNode, useState } from "react";
-import { useActors } from "@/lib/actors";
 import { APPROVAL_TIMEOUT_MS } from "@/lib/config";
 import {
   agentName,
@@ -26,7 +15,7 @@ import {
 } from "@/lib/format";
 import { usePlatform } from "@/lib/platform";
 import { useLeash } from "@/lib/store";
-import { AgentLabel } from "./agent";
+import { AgentLabel, toolLabel } from "./agent";
 import { SeverityBadge } from "./capability";
 import { FlagsmithReasonChip } from "./flagsmith";
 
@@ -158,7 +147,7 @@ export function ApprovalCard({
         {!inline ? <AgentLabel agent={a.agent} meta /> : null}
         <div>
           <h3 className={cn("text-balance font-semibold text-fg", inline ? "text-14" : "text-15")}>
-            {inline ? "Wants to " : `${agentName(a.agent.id).name} wants to `}
+            {inline ? "Wants to " : `${toolLabel(a.agent)} wants to `}
             {capabilityLabels(a.findings).toLowerCase()}
           </h3>
           <ul className="mt-1 flex flex-col gap-0.5">
@@ -203,56 +192,5 @@ export function ApprovalCard({
         ) : null}
       </div>
     </article>
-  );
-}
-
-export function outcomeIcon(a: Approval) {
-  return a.status === "approved" ? (
-    <CheckIcon size={14} className="text-allowed" />
-  ) : a.status === "denied" ? (
-    <XIcon size={14} className="text-blocked" />
-  ) : (
-    <TimerIcon size={14} className="text-fg-3" />
-  );
-}
-
-/**
- * A decided request, collapsed: "Aryan approved for 5m" with their avatar. `bare` leaves out the
- * icon and time for rows that draw their own gutter (the timeline).
- */
-export function ApprovalOutcome({
-  approval: a,
-  bare = false,
-}: {
-  approval: Approval;
-  bare?: boolean;
-}) {
-  const actors = useActors();
-  const who = actors.approval(a);
-  const caps = uniqueCapabilities(a.findings).join(", ");
-  return (
-    <div className="flex min-w-0 items-center gap-2 text-13 text-fg-2">
-      {bare ? null : outcomeIcon(a)}
-      {a.status === "expired" ? (
-        <span className="truncate">
-          Nobody answered in time; <code className="font-mono text-mono">{caps}</code> was refused
-        </span>
-      ) : (
-        <span className="flex min-w-0 items-center gap-1.5">
-          {who ? <Person name={who.name} image={who.image} size="xs" /> : <span>Someone</span>}
-          <span className="truncate">
-            {a.status === "approved" ? "approved" : "denied"}{" "}
-            <code className="font-mono text-mono">{caps}</code>
-            {a.status === "approved" && a.grantMinutes ? ` for ${a.grantMinutes}m` : ""}
-            {a.status === "denied" ? " · agent told why" : ""}
-          </span>
-        </span>
-      )}
-      {a.decidedAt && !bare ? (
-        <span className="tabular ml-auto shrink-0 font-mono text-12 text-fg-3">
-          {formatClock(a.decidedAt, false)}
-        </span>
-      ) : null}
-    </div>
   );
 }

@@ -69,7 +69,7 @@ function General() {
               required
             />
           </Field>
-          <Field label="Slug" htmlFor="org-slug" hint={`leash.example/${slugify(slug) || "…"}`}>
+          <Field label="Slug" htmlFor="org-slug" hint={`Pages live at /${slugify(slug) || "…"}`}>
             <Input
               id="org-slug"
               value={slug}

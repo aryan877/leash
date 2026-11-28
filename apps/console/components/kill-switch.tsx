@@ -5,6 +5,7 @@ import { PowerIcon } from "@leash/icons";
 import {
   Avatar,
   Button,
+  cn,
   Dialog,
   DialogBody,
   DialogDescription,
@@ -15,11 +16,14 @@ import {
   Input,
   Kbd,
   RelativeTime,
+  StatusDot,
 } from "@leash/ui";
 import { useState } from "react";
 import { useActors } from "@/lib/actors";
+import { flagsmithLinks } from "@/lib/format";
 import { usePlatform } from "@/lib/platform";
 import { useLeash } from "@/lib/store";
+import { FlagKey } from "./capability";
 import { useShell } from "./shell/shell-context";
 
 /** The global kill switch (⌘. or the sidebar footer). Confirms before stopping every agent. */
@@ -161,5 +165,79 @@ export function KillBanner() {
         </button>
       ) : null}
     </div>
+  );
+}
+
+/** The kill switch above the rules: its state, and the same confirm dialog as ⌘. */
+export function KillSwitchCard({ className }: { className?: string }) {
+  const { kill, flagsmithUrl } = useLeash();
+  const { can, whyNot } = usePlatform();
+  const { setKillOpen } = useShell();
+  const on = kill?.on ?? false;
+  return (
+    <section
+      aria-label="Kill switch"
+      className={cn(
+        "flex flex-col gap-3 rounded-xl px-4 py-3.5 md:flex-row md:items-center md:gap-6",
+        on
+          ? "bg-red-100 shadow-[inset_0_0_0_1px_var(--ds-red-500)]"
+          : "bg-panel shadow-[inset_0_0_0_1px_var(--ds-gray-400)]",
+        className,
+      )}
+    >
+      <div className="flex min-w-0 flex-1 gap-3">
+        <span
+          className={cn(
+            "flex size-8 shrink-0 items-center justify-center rounded-lg",
+            on
+              ? "bg-red-200 text-blocked"
+              : "bg-raised text-fg-2 shadow-[inset_0_0_0_1px_var(--ds-gray-400)]",
+          )}
+        >
+          <PowerIcon size={16} />
+        </span>
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <span className="font-medium text-14 text-fg">Kill switch</span>
+            <span
+              className={cn(
+                "inline-flex items-center gap-1.5 text-12",
+                on ? "font-medium text-blocked" : "text-fg-2",
+              )}
+            >
+              <StatusDot tone={on ? "red" : "gray"} pulse={on} />
+              {kill ? (on ? "On, every agent is stopped" : "Off") : "–"}
+              {kill?.changedAt ? (
+                <span className="font-normal text-fg-3">
+                  · <RelativeTime date={kill.changedAt} />
+                </span>
+              ) : null}
+            </span>
+          </div>
+          <p className="mt-0.5 text-13 text-fg-2">
+            When on, every risky action from every agent is refused, whatever the rules below say.
+            {on && kill?.reason ? <> “{kill.reason}”</> : null}
+          </p>
+          <div className="mt-1">
+            <FlagKey
+              flag={KILL_SWITCH_FLAG}
+              href={flagsmithLinks(flagsmithUrl)?.feature(KILL_SWITCH_FLAG)}
+            />
+          </div>
+        </div>
+      </div>
+      {/* Disabled buttons swallow hover, so the reason sits on a wrapper. */}
+      <span title={whyNot("kill") ?? undefined} className="flex shrink-0">
+        <Button
+          variant={on ? "secondary" : "danger"}
+          onClick={() => setKillOpen(true)}
+          disabled={!can("kill") || !kill}
+          className="max-md:flex-1"
+        >
+          <PowerIcon size={14} />
+          {on ? "Resume agents" : "Stop all agents"}
+        </Button>
+      </span>
+    </section>
   );
 }

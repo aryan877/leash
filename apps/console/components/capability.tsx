@@ -1,6 +1,6 @@
-import { type CapabilityId, capabilities, type Finding } from "@leash/core";
+import { type CapabilityId, capabilities } from "@leash/core";
+import { ArrowUpRightIcon } from "@leash/icons";
 import { cn, Tag } from "@leash/ui";
-import { uniqueCapabilities } from "@/lib/format";
 
 export function CapabilityChip({ id, className }: { id: CapabilityId; className?: string }) {
   const c = capabilities[id];
@@ -8,24 +8,6 @@ export function CapabilityChip({ id, className }: { id: CapabilityId; className?
     <Tag title={c ? `${c.label} (${c.severity})` : id} className={className}>
       {id}
     </Tag>
-  );
-}
-
-export function CapabilityChips({
-  findings,
-  className,
-}: {
-  findings: readonly Finding[];
-  className?: string;
-}) {
-  const ids = uniqueCapabilities(findings);
-  if (ids.length === 0) return <span className="text-13 text-gray-600">—</span>;
-  return (
-    <span className={cn("flex flex-wrap gap-1", className)}>
-      {ids.map((id) => (
-        <CapabilityChip key={id} id={id} />
-      ))}
-    </span>
   );
 }
 
@@ -40,6 +22,26 @@ export function SeverityBadge({ severity }: { severity: "high" | "critical" }) {
       )}
     >
       {severity === "critical" ? "Critical" : "High"}
+    </span>
+  );
+}
+
+/** A Flagsmith flag key in small mono, with a deep link to it when there is one. */
+export function FlagKey({ flag, href }: { flag: string; href?: string }) {
+  return (
+    <span className="flex min-w-0 flex-wrap items-center gap-x-2 text-12 text-fg-3">
+      <code className="truncate font-mono">{flag}</code>
+      {href ? (
+        <a
+          href={href}
+          target="_blank"
+          rel="noreferrer"
+          className="focus-ring inline-flex items-center gap-0.5 rounded-sm transition-colors hover:text-fg"
+        >
+          Flagsmith
+          <ArrowUpRightIcon size={12} />
+        </a>
+      ) : null}
     </span>
   );
 }

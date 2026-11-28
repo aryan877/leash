@@ -188,7 +188,7 @@ export function InstallSnippets({ token }: { token?: string }) {
         {current.note} Run it once on each machine;{" "}
         <code className="text-gray-900">--agent all</code> hooks every agent. The same token works
         for every agent there, and they show up as <code className="text-gray-900">tool@host</code>{" "}
-        in Live. Tokens can ask but never approve: approvals need a person. Undo with{" "}
+        in the sidebar. Tokens can ask but never approve: approvals need a person. Undo with{" "}
         <code className="text-gray-900">~/.leash/bin/leash uninstall</code>.
       </p>
     </div>

@@ -321,7 +321,7 @@ const matrix: { label: string; roles: Role[] }[] = [
   { label: "Approve and deny requests", roles: ["owner", "admin", "approver"] },
   { label: "Grant and revoke access", roles: ["owner", "admin", "approver"] },
   { label: "Kill switch", roles: ["owner", "admin", "approver"] },
-  { label: "Policies (capability modes, segments)", roles: ["owner", "admin"] },
+  { label: "Change rules (allow, ask, block)", roles: ["owner", "admin"] },
   { label: "Members and agent tokens", roles: ["owner", "admin"] },
   { label: "Flagsmith connection", roles: ["owner", "admin"] },
   { label: "Delete the organisation", roles: ["owner"] },

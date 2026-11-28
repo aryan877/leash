@@ -39,21 +39,33 @@ const stateLook: Record<
   Power["state"],
   { icon: typeof CheckIcon; className: string; label: string }
 > = {
-  allowed: { icon: CheckIcon, className: "text-allowed", label: "allowed" },
-  ask: { icon: HandIcon, className: "text-waiting", label: "asks" },
-  denied: { icon: BanIcon, className: "text-blocked", label: "denied" },
-  granted: { icon: TimerIcon, className: "text-running", label: "granted" },
-  stopped: { icon: StopIcon, className: "text-blocked", label: "stopped" },
+  allowed: { icon: CheckIcon, className: "text-allowed", label: "Allow" },
+  ask: { icon: HandIcon, className: "text-waiting", label: "Ask" },
+  denied: { icon: BanIcon, className: "text-blocked", label: "Block" },
+  granted: { icon: TimerIcon, className: "text-running", label: "Granted" },
+  stopped: { icon: StopIcon, className: "text-blocked", label: "Stopped" },
 };
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function Section({
+  title,
+  hint,
+  children,
+}: {
+  title: string;
+  hint?: string;
+  children: React.ReactNode;
+}) {
   return (
     <section className="border-line border-t px-4 py-4">
-      <h3 className="mb-2.5 font-medium text-11 text-fg-3 uppercase tracking-[0.06em]">{title}</h3>
-      {children}
+      <h3 className="font-medium text-11 text-fg-3 uppercase tracking-[0.06em]">{title}</h3>
+      {hint ? <p className="mt-1 text-12 text-fg-3">{hint}</p> : null}
+      <div className="mt-2.5">{children}</div>
     </section>
   );
 }
+
+/** The team rule needs no footnote: the state already says it. */
+const ruleDefault = new Set(["default off", "on by default"]);
 
 function Fact({ icon, children }: { icon: React.ReactNode; children: React.ReactNode }) {
   return (
@@ -123,7 +135,8 @@ function PowerRow({
   const { revoke } = useLeash();
   const look = stateLook[power.state];
   const Icon = look.icon;
-  const reason = powerReasonText(power.reason, power.state);
+  const raw = powerReasonText(power.reason, power.state);
+  const reason = raw && !ruleDefault.has(raw) ? raw : null;
   const left = power.grant ? Date.parse(power.grant.expiresAt) - now : 0;
   return (
     <li className="group flex items-start gap-2.5 rounded-lg px-2 py-1.5 transition-colors duration-150 hover:bg-hover">
@@ -135,13 +148,12 @@ function PowerRow({
           </span>
           <span className={cn("ml-auto flex shrink-0 items-center gap-1 text-12", look.className)}>
             <Icon size={12} />
+            {look.label}
             {power.state === "granted" && power.grant ? (
               <span className="tabular font-mono" suppressHydrationWarning>
                 {formatCountdown(left)}
               </span>
-            ) : (
-              look.label
-            )}
+            ) : null}
           </span>
         </div>
         {reason ? <div className="truncate text-12 text-fg-3">{reason}</div> : null}
@@ -226,7 +238,7 @@ export function Inspector({ agentId }: { agentId: string }) {
           </p>
         ) : null}
       </div>
-      <Section title="Powers">
+      <Section title="What it may do" hint="Flagsmith decides this for the agent's identity.">
         <ul className="-mx-2 flex flex-col">
           {detail.powers.map((p) => (
             <PowerRow

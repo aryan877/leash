@@ -177,8 +177,10 @@ export function ShellProvider({ children }: { children: ReactNode }) {
       const key = e.key;
       if (Date.now() - gAt.current < 900) {
         gAt.current = 0;
-        if (key === "i" || key === "I") return router.push(href(""));
-        if (key === "s" || key === "S") return router.push(href("/settings"));
+        const to = { i: "", a: "/activity", r: "/rules", e: "/experiment", s: "/settings" }[
+          key.toLowerCase()
+        ];
+        if (to !== undefined) return router.push(href(to));
       }
       if (key === "g" || key === "G") {
         gAt.current = Date.now();

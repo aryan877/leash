@@ -1,29 +1,18 @@
 import {
   type ActionInput,
-  type AgentTool,
   type CapabilityId,
   capabilities,
   type Decision,
-  type DecisionOutcome,
   type Finding,
   type Grant,
   KILL_SWITCH_FLAG,
 } from "@leash/core";
-import type { Status } from "@leash/ui";
 
 /** "claude-code@aryans-mac" → { name: "claude-code", host: "@aryans-mac" } */
 export function agentName(id: string) {
   const at = id.indexOf("@");
   return at > 0 ? { name: id.slice(0, at), host: id.slice(at) } : { name: id, host: "" };
 }
-
-export const toolLabels: Record<AgentTool, string> = {
-  "claude-code": "Claude Code",
-  codex: "Codex",
-  opencode: "OpenCode",
-  cursor: "Cursor",
-  other: "Script",
-};
 
 export const uniqueCapabilities = (findings: readonly Finding[]): CapabilityId[] => [
   ...new Set(findings.map((f) => f.capability)),
@@ -54,12 +43,6 @@ export function grantOptions(findings: readonly Finding[]) {
   if (!options.includes(cap) && cap < 60) options.push(cap);
   return options.sort((a, b) => a - b);
 }
-
-export const outcomeStatus: Record<DecisionOutcome, Status> = {
-  allow: "allowed",
-  ask: "asked",
-  deny: "denied",
-};
 
 export interface ActionView {
   /** Short verb tag for non-shell actions ("Read", "Write", "MCP", "POST"). */
@@ -95,6 +78,15 @@ export function grantState(grant: Grant, now = Date.now()): "active" | "revoked"
   return Date.parse(grant.expiresAt) > now ? "active" : "expired";
 }
 
+/** "42s left", "8m left", "1h 5m left" for a positive duration in ms. */
+export function timeLeft(ms: number) {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  if (s < 60) return `${s}s left`;
+  const m = Math.ceil(s / 60);
+  if (m < 60) return `${m}m left`;
+  return m % 60 ? `${Math.floor(m / 60)}h ${m % 60}m left` : `${m / 60}h left`;
+}
+
 /** Links into the self-hosted Flagsmith dashboard, derived from the gateway's `flagsmithUrl`. */
 export function flagsmithLinks(base: string | null) {
   if (!base) return null;
@@ -106,15 +98,6 @@ export function flagsmithLinks(base: string | null) {
     audit: project ? `${project}/audit-log` : base,
   };
 }
-
-export const isToday = (iso: string, now = new Date()) => {
-  const d = new Date(iso);
-  return (
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate()
-  );
-};
 
 /**
  * Flagsmith's evaluation reason in plain words, e.g. "TARGETING_MATCH; segment=trusted-agents"

@@ -93,6 +93,7 @@ export function FlagsmithConnect({
   const [error, setError] = useState<string | null>(null);
   const [apiUrl, setApiUrl] = useState("https://api.flagsmith.com");
   const [adminKey, setAdminKey] = useState("");
+  const [changing, setChanging] = useState(false);
 
   useEffect(() => {
     api
@@ -128,6 +129,8 @@ export function FlagsmithConnect({
 
   const shown = steps ?? status?.checklist ?? [];
   const look = status ? statusLook[status.status] : null;
+  // Connected: the setup is the news; connecting somewhere else is one click away.
+  const settled = status?.connected && !changing && running === null;
 
   return (
     <div className="flex flex-col gap-4">
@@ -162,7 +165,13 @@ export function FlagsmithConnect({
         </div>
       ) : null}
 
-      {canEdit ? (
+      {canEdit && settled ? (
+        <div>
+          <Button variant="secondary" size="sm" onClick={() => setChanging(true)}>
+            Connect a different Flagsmith
+          </Button>
+        </div>
+      ) : canEdit ? (
         <>
           {bundledOffered ? (
             <Card className="flex flex-wrap items-center gap-3 px-4 py-3.5">
@@ -231,9 +240,14 @@ export function FlagsmithConnect({
       )}
 
       {shown.length > 0 || running ? (
-        <Card className="px-4 py-1" aria-live="polite">
-          <Checklist items={shown} running={running !== null} />
-        </Card>
+        <section aria-live="polite">
+          {settled ? (
+            <h3 className="mb-2 font-medium text-13 text-fg">What Leash set up in Flagsmith</h3>
+          ) : null}
+          <Card className="px-4 py-1">
+            <Checklist items={shown} running={running !== null} />
+          </Card>
+        </section>
       ) : null}
       {error ? <p className="text-13 text-red-900">{error}</p> : null}
     </div>

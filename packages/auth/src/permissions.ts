@@ -58,7 +58,7 @@ export const roleLabels: Record<Role, { label: string; description: string }> = 
   admin: {
     label: "Admin",
     description:
-      "Everything except deleting the organisation: members, tokens, Flagsmith, policies.",
+      "Everything except deleting the organisation: members, tokens, Flagsmith, rules.",
   },
   approver: {
     label: "Approver",
@@ -117,7 +117,7 @@ export function whyNot(role: string | null | undefined, action: Action): string 
     approve: "Only owners, admins and approvers can answer requests.",
     grant: "Only owners, admins and approvers can grant or revoke access.",
     kill: "Only owners, admins and approvers can use the kill switch.",
-    policy: "Only owners and admins can change policies.",
+    policy: "Only owners and admins can change rules.",
     members: "Only owners and admins can manage members.",
     tokens: "Only owners and admins can manage agent tokens.",
     flagsmith: "Only owners and admins can change the Flagsmith connection.",

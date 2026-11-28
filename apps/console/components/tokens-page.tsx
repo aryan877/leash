@@ -25,7 +25,7 @@ export function TokensPage() {
     <Page className="max-w-[960px]">
       <PageHeader
         title="Agent tokens"
-        description="The hook on each machine sends one of these with every risky action. The gateway hashes it, finds this organisation and checks its Flagsmith. A token can ask, never answer: approvals, grants, policies and turning the kill switch off need a person. Revoke a token and that machine fails closed."
+        description="The hook on each machine sends one of these with every risky action. The gateway hashes it, finds this organisation and checks its Flagsmith. A token can ask, never answer: approvals, grants, rules and turning the kill switch off need a person. Revoke a token and that machine fails closed."
       />
       {canManage ? (
         <Card className="mb-8">

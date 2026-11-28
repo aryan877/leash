@@ -12,7 +12,7 @@ export interface InvitationEmailProps {
 
 const roleCopy: Record<string, string> = {
   owner: "an owner, with full control",
-  admin: "an admin: members, agent tokens, Flagsmith and policies",
+  admin: "an admin: members, agent tokens, Flagsmith and rules",
   approver: "an approver: you'll answer agents when they ask for a risky power",
   member: "a member, with read access to everything",
 };

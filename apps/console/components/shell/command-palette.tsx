@@ -3,7 +3,6 @@
 import { authClient } from "@leash/auth/client";
 import {
   CornerDownLeftIcon,
-  InboxIcon,
   InspectorIcon,
   KeyboardIcon,
   LogOutIcon,
@@ -19,9 +18,9 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { agentName } from "@/lib/format";
 import { usePlatform } from "@/lib/platform";
 import { useLeash } from "@/lib/store";
-import { AgentGlyph } from "../agent";
+import { AgentGlyph, toolLabel } from "../agent";
 import { useShell } from "./shell-context";
-import { settingsNav } from "./sidebar";
+import { mainNav, settingsNav } from "./sidebar";
 import { SessionDot } from "./status";
 
 interface Item {
@@ -81,22 +80,30 @@ export function CommandPalette() {
           id: `a:${s.agent.id}`,
           group: "Agents",
           label: s.agent.id,
-          hint: s.agent.host ? `on ${s.agent.host}` : undefined,
+          hint: `${toolLabel(s.agent)} · latest session`,
           icon: <SessionDot status={s.status} />,
           keywords: s.agent.tool,
           run: go(href(`/s/${encodeURIComponent(s.key)}`)),
         });
       }
     }
-    list.push({
-      id: "p:inbox",
-      group: "Go to",
-      label: "Inbox",
-      hint: "Everything waiting on you",
-      icon: <InboxIcon size={16} />,
-      shortcut: ["G", "I"],
-      run: go(href("")),
-    });
+    const hints: Record<string, { hint: string; shortcut: string[] }> = {
+      "": { hint: "Everything waiting on you", shortcut: ["G", "I"] },
+      "/activity": { hint: "Everything Leash decided", shortcut: ["G", "A"] },
+      "/rules": { hint: "Allow, ask or block each power", shortcut: ["G", "R"] },
+      "/experiment": { hint: "Earned autonomy in Flagsmith", shortcut: ["G", "E"] },
+    };
+    for (const n of mainNav) {
+      list.push({
+        id: `p:${n.path || "inbox"}`,
+        group: "Go to",
+        label: n.label,
+        hint: hints[n.path]?.hint,
+        icon: <n.icon size={16} />,
+        shortcut: hints[n.path]?.shortcut,
+        run: go(href(n.path)),
+      });
+    }
     for (const n of settingsNav) {
       list.push({
         id: `p:${n.path}`,

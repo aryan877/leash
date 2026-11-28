@@ -61,9 +61,6 @@ export function ExperimentChip({
 
 export type SystemEvent = Extract<LeashEvent, { type: "flagsmith" | "health" }>;
 
-export const isSystemEvent = (e: LeashEvent): e is SystemEvent =>
-  e.type === "flagsmith" || e.type === "health";
-
 export type SystemTone = "red" | "green" | "blue" | "gray";
 
 export interface SystemView {
@@ -93,10 +90,3 @@ export function systemView(e: SystemEvent): SystemView {
     tag: "Flagsmith",
   };
 }
-
-export const systemToneClass: Record<SystemTone, string> = {
-  red: "bg-red-200 text-red-900",
-  green: "bg-green-200 text-green-900",
-  blue: "bg-blue-200 text-blue-900",
-  gray: "bg-gray-200 text-gray-900",
-};
