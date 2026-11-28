@@ -21,6 +21,7 @@ import {
   type RequestCredentials,
   sameSecret,
   type Tenancy,
+  type WhoAmI,
 } from "./tenancy";
 
 const { agentToken, flagsmithConnection, member, organization } = schema;
@@ -190,6 +191,32 @@ export class Tenants implements Tenancy {
       };
     }
     return { status: 401, error: "Unknown credentials." };
+  }
+
+  /** Read fresh, not from the token cache, so a revoked token is refused at once. */
+  async whoami(orgId: string, tokenId: string): Promise<WhoAmI | undefined> {
+    const [row] = await this.db
+      .select({
+        id: organization.id,
+        name: organization.name,
+        slug: organization.slug,
+        tokenName: agentToken.name,
+        prefix: agentToken.prefix,
+      })
+      .from(agentToken)
+      .innerJoin(organization, eq(organization.id, agentToken.organizationId))
+      .where(
+        and(
+          eq(agentToken.id, tokenId),
+          eq(agentToken.organizationId, orgId),
+          isNull(agentToken.revokedAt),
+        ),
+      );
+    if (!row) return undefined;
+    return {
+      organization: { id: row.id, name: row.name, slug: row.slug },
+      token: { name: row.tokenName, prefix: row.prefix },
+    };
   }
 
   private async memberRole(orgId: string, userId: string) {

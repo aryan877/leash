@@ -75,17 +75,29 @@ export function findFlagsmithCli(
   const env = options.env ?? process.env;
   // LEASH_FLAGSMITH_CLI=off forces the gateway path; a path picks a specific binary.
   if (env.LEASH_FLAGSMITH_CLI === "off") return undefined;
-  const candidates = [env.LEASH_FLAGSMITH_CLI, join(TOOLS_BIN, "flagsmith"), Bun.which("flagsmith")];
+  const candidates = [
+    env.LEASH_FLAGSMITH_CLI,
+    join(TOOLS_BIN, "flagsmith"),
+    Bun.which("flagsmith"),
+  ];
   const bin = candidates.find((c): c is string => Boolean(c && existsSync(c)));
   if (!bin) return undefined;
-  const cliEnv = { ...(env as Record<string, string>), ...flagsmithEnv(options.cwd ?? process.cwd(), env) };
+  const cliEnv = {
+    ...(env as Record<string, string>),
+    ...flagsmithEnv(options.cwd ?? process.cwd(), env),
+  };
   const scope = options.scope ?? [];
   return {
     bin,
     scope,
     run(args) {
       const argv = [...args, ...scope];
-      const p = Bun.spawnSync([bin, ...argv], { env: cliEnv, stdout: "pipe", stderr: "pipe", timeout: 30_000 });
+      const p = Bun.spawnSync([bin, ...argv], {
+        env: cliEnv,
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 30_000,
+      });
       return {
         ok: p.exitCode === 0,
         code: p.exitCode ?? 1,
@@ -101,10 +113,18 @@ export function findFlagsmithCli(
 export function installFlagsmithCli(): CliResult {
   mkdirSync(TOOLS_BIN, { recursive: true });
   const ignore = join(LEASH_REPO_ROOT, ".tools", ".gitignore");
-  if (!existsSync(ignore)) writeFileSync(ignore, "# Repo-local tools (leash install flagsmith-cli). Never committed.\n*\n");
+  if (!existsSync(ignore))
+    writeFileSync(
+      ignore,
+      "# Repo-local tools (leash install flagsmith-cli). Never committed.\n*\n",
+    );
   const script = `https://raw.githubusercontent.com/Flagsmith/flagsmith-cli/${FLAGSMITH_CLI_VERSION}/install.sh`;
   const shell = `curl -fsSL ${script} | sh -s -- --version ${FLAGSMITH_CLI_VERSION} --bin-dir ${quote(TOOLS_BIN)} --no-modify-path`;
-  const p = Bun.spawnSync(["sh", "-c", shell], { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+  const p = Bun.spawnSync(["sh", "-c", shell], {
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 120_000,
+  });
   return {
     ok: p.exitCode === 0,
     code: p.exitCode ?? 1,
@@ -136,9 +156,21 @@ export function getKill(cli: FlagsmithCli): KillSwitch {
 }
 
 /** Same convention as the gateway: the flag's value is the reason shown to agents. */
-export function setKill(cli: FlagsmithCli, on: boolean, reason?: string): { kill: KillSwitch; display: string } {
+export function setKill(
+  cli: FlagsmithCli,
+  on: boolean,
+  reason?: string,
+): { kill: KillSwitch; display: string } {
   const value = on ? (reason ?? "Stopped from the leash CLI") : (reason ?? "");
-  const r = cli.run(["flag", "update", KILL_SWITCH_FLAG, on ? "--enable" : "--disable", "--value", value, "--yes"]);
+  const r = cli.run([
+    "flag",
+    "update",
+    KILL_SWITCH_FLAG,
+    on ? "--enable" : "--disable",
+    "--value",
+    value,
+    "--yes",
+  ]);
   if (!r.ok) fail(r, "flip the kill switch");
   return { kill: { ...getKill(cli), changedAt: new Date().toISOString() }, display: r.display };
 }
@@ -175,7 +207,8 @@ export interface SetupPlan {
 
 const capDescription = (id: (typeof capabilityIds)[number]) => {
   const c = capabilities[id];
-  const off = c.defaultMode === "deny" ? "Off means Leash refuses." : "Off means Leash asks a human.";
+  const off =
+    c.defaultMode === "deny" ? "Off means Leash refuses." : "Off means Leash asks a human.";
   return `${c.label}: ${c.description} ${off} Severity: ${c.severity}.`;
 };
 
@@ -194,8 +227,12 @@ const displayOf = (cli: FlagsmithCli, argv: string[]) =>
 
 /** Reads what exists (four small --jq calls) and lists exactly what `apply` would run. */
 export function planSetup(cli: FlagsmithCli): SetupPlan {
-  const features = new Set(jsonOf<string[]>(cli, ["feature", "list", "--jq", "[.[].name]"], "list features"));
-  const segments = new Set(jsonOf<string[]>(cli, ["segment", "list", "--jq", "[.[].name]"], "list segments"));
+  const features = new Set(
+    jsonOf<string[]>(cli, ["feature", "list", "--jq", "[.[].name]"], "list features"),
+  );
+  const segments = new Set(
+    jsonOf<string[]>(cli, ["segment", "list", "--jq", "[.[].name]"], "list segments"),
+  );
   const existing: string[] = [];
   const changes: Change[] = [];
   const warnings: string[] = [];
@@ -223,7 +260,8 @@ export function planSetup(cli: FlagsmithCli): SetupPlan {
 
   if (features.has(KILL_SWITCH_FLAG)) {
     existing.push(KILL_SWITCH_FLAG);
-    if (getKill(cli).on) warnings.push(`${KILL_SWITCH_FLAG} is ON right now: every risky agent action is refused.`);
+    if (getKill(cli).on)
+      warnings.push(`${KILL_SWITCH_FLAG} is ON right now: every risky agent action is refused.`);
   } else {
     changes.push({
       summary: `create ${KILL_SWITCH_FLAG} (off; ON stops every risky action by every agent)`,
@@ -262,7 +300,8 @@ export function planSetup(cli: FlagsmithCli): SetupPlan {
     features.has(readFlag) && segments.has(TRUSTED_SEGMENT)
       ? cli.run(["flag", "get", readFlag, "--segment", TRUSTED_SEGMENT, "--jq", ".enabled"])
       : undefined;
-  if (override?.ok && override.stdout === "true") existing.push(`${readFlag} on for ${TRUSTED_SEGMENT}`);
+  if (override?.ok && override.stdout === "true")
+    existing.push(`${readFlag} on for ${TRUSTED_SEGMENT}`);
   else {
     changes.push({
       summary: `turn ${readFlag} on for segment ${TRUSTED_SEGMENT} (standing read-only prod access for trusted agents)`,
@@ -271,7 +310,11 @@ export function planSetup(cli: FlagsmithCli): SetupPlan {
   }
 
   const variants = features.has(AUTONOMY_FLAG)
-    ? jsonOf<string[]>(cli, ["feature", "get", AUTONOMY_FLAG, "--jq", "[.variants[]?.key]"], "read variants")
+    ? jsonOf<string[]>(
+        cli,
+        ["feature", "get", AUTONOMY_FLAG, "--jq", "[.variants[]?.key]"],
+        "read variants",
+      )
     : [];
   if (features.has(AUTONOMY_FLAG)) existing.push(AUTONOMY_FLAG);
   else {
@@ -293,7 +336,19 @@ export function planSetup(cli: FlagsmithCli): SetupPlan {
   if (!variants.includes("auto")) {
     changes.push({
       summary: `add variant "auto" to ${AUTONOMY_FLAG} at 0% (the experiment sets the split)`,
-      argv: ["feature", "variant", "add", AUTONOMY_FLAG, "--key", "auto", "--value", "auto", "--weight", "0", "--yes"],
+      argv: [
+        "feature",
+        "variant",
+        "add",
+        AUTONOMY_FLAG,
+        "--key",
+        "auto",
+        "--value",
+        "auto",
+        "--weight",
+        "0",
+        "--yes",
+      ],
     });
   }
 
@@ -316,7 +371,12 @@ export function applySetup(cli: FlagsmithCli, plan: SetupPlan): Applied[] {
   const out: Applied[] = [];
   for (const change of plan.changes) {
     const r = cli.run(change.argv);
-    out.push({ summary: change.summary, display: r.display, ok: r.ok, ...(r.ok ? {} : { error: r.stderr || r.stdout }) });
+    out.push({
+      summary: change.summary,
+      display: r.display,
+      ok: r.ok,
+      ...(r.ok ? {} : { error: r.stderr || r.stdout }),
+    });
     if (!r.ok) break;
   }
   return out;
@@ -337,11 +397,31 @@ export interface Check {
 export function verifySetup(cli: FlagsmithCli, identity: string): Check[] {
   const read = capabilities.prod_db_read.flag;
   const cases: { name: string; argv: string[]; expected: Check["expected"] }[] = [
-    { name: "prod writes are off by default", argv: ["eval", capabilities.prod_db_write.flag, "--identity", identity, "--test"], expected: "fail" },
-    { name: "an untrusted agent can't read prod", argv: ["eval", read, "--identity", identity, "--trait", "trust=0", "--test"], expected: "fail" },
-    { name: `${TRUSTED_SEGMENT} (trust ≥ 2) reads prod`, argv: ["eval", read, "--identity", identity, "--trait", "trust=2", "--test"], expected: "pass" },
-    { name: "the kill switch is off", argv: ["eval", KILL_SWITCH_FLAG, "--test"], expected: "fail" },
-    { name: "earned-autonomy arm for this agent", argv: ["eval", AUTONOMY_FLAG, "--identity", identity, "--jq", ".value"], expected: "value" },
+    {
+      name: "prod writes are off by default",
+      argv: ["eval", capabilities.prod_db_write.flag, "--identity", identity, "--test"],
+      expected: "fail",
+    },
+    {
+      name: "an untrusted agent can't read prod",
+      argv: ["eval", read, "--identity", identity, "--trait", "trust=0", "--test"],
+      expected: "fail",
+    },
+    {
+      name: `${TRUSTED_SEGMENT} (trust ≥ 2) reads prod`,
+      argv: ["eval", read, "--identity", identity, "--trait", "trust=2", "--test"],
+      expected: "pass",
+    },
+    {
+      name: "the kill switch is off",
+      argv: ["eval", KILL_SWITCH_FLAG, "--test"],
+      expected: "fail",
+    },
+    {
+      name: "earned-autonomy arm for this agent",
+      argv: ["eval", AUTONOMY_FLAG, "--identity", identity, "--jq", ".value"],
+      expected: "value",
+    },
   ];
   return cases.map((c) => {
     const r = cli.run(c.argv);
@@ -353,7 +433,7 @@ export function verifySetup(cli: FlagsmithCli, identity: string): Check[] {
       c.expected === "value"
         ? r.ok
           ? r.stdout.replace(/"/g, "")
-          : r.stderr.split("\n")[0] ?? ""
+          : (r.stderr.split("\n")[0] ?? "")
         : `${r.ok ? "on" : disabled ? "off" : (r.stderr.split("\n")[0] ?? "error")}${reason ? ` (${reason})` : ""}`;
     return { name: c.name, display: r.display, expected: c.expected, ok, detail };
   });

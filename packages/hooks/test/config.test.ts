@@ -52,6 +52,48 @@ describe("config", () => {
     });
   });
 
+  test("~/.leash/config.json (the installer's) beats .env.local, which only counts from source", () => {
+    const project = join(dir, "repo");
+    mkdirSync(join(project, ".git"), { recursive: true });
+    mkdirSync(join(dir, "home", ".leash"), { recursive: true });
+    mkdirSync(join(dir, "leash"), { recursive: true });
+    writeFileSync(
+      join(project, ".env.local"),
+      "LEASH_TOKEN=project-dotenv\nLEASH_AGENT_ID=from-dotenv\n",
+    );
+    writeFileSync(
+      join(dir, "leash", ".env.local"),
+      "LEASH_GATEWAY_URL=http://dev:1\nLEASH_OWNER=dev\n",
+    );
+    writeFileSync(
+      join(dir, "home", ".leash", "config.json"),
+      JSON.stringify({
+        appUrl: "http://app:5190/",
+        gatewayUrl: "http://gw:8788",
+        token: "lsh_home",
+      }),
+    );
+    const base = { cwd: project, env: {}, home: join(dir, "home"), leashRoot: join(dir, "leash") };
+    expect(loadConfig({ ...base, dev: true })).toMatchObject({
+      appUrl: "http://app:5190",
+      gatewayUrl: "http://gw:8788",
+      token: "lsh_home",
+      agentId: "from-dotenv",
+      owner: "dev",
+    });
+    const compiled = loadConfig({ ...base, dev: false });
+    expect(compiled).toEqual({
+      appUrl: "http://app:5190",
+      gatewayUrl: "http://gw:8788",
+      token: "lsh_home",
+      approvalTimeoutSeconds: 120,
+      sources: [join(dir, "home", ".leash", "config.json")],
+    });
+    expect(loadConfig({ ...base, dev: false, env: { LEASH_TOKEN: "lsh_env" } }).token).toBe(
+      "lsh_env",
+    );
+  });
+
   test("defaults when nothing is configured; bad values are ignored", () => {
     const config = loadConfig({
       cwd: dir,

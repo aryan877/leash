@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { type AgentTool, AgentToolSchema } from "@leash/core";
@@ -7,11 +7,36 @@ import { z } from "zod";
 export const DEFAULT_GATEWAY_URL = "http://localhost:8788";
 export const DEFAULT_APPROVAL_TIMEOUT_SECONDS = 120;
 
-/** The leash repo root, where `scripts/bootstrap.ts` writes `.env.local`. */
+/**
+ * Running as the standalone binary from `bun run build:cli` (installed by `<console>/install.sh`
+ * at ~/.leash/bin/leash), rather than from this repo's source with bun.
+ */
+export const COMPILED = /^(\/\$bunfs\/|[A-Z]:\\~BUN\\)/.test(import.meta.dir);
+
+/** Set by `bun build --define` in scripts/build-cli.ts; "dev" when running from source. */
+declare const LEASH_VERSION: string | undefined;
+export const VERSION = typeof LEASH_VERSION === "string" ? LEASH_VERSION : "dev";
+
+/** The leash repo root, where `scripts/bootstrap.ts` writes `.env.local`. Meaningless when compiled. */
 export const LEASH_REPO_ROOT = resolve(import.meta.dir, "../../..");
+
+/** Where the installer puts the binary and `config.json`. */
+export const leashHome = (home: string = homedir()) => join(home, ".leash");
+
+/** The same file however it's spelled (macOS: /var → /private/var). */
+export function samePath(a: string, b: string): boolean {
+  if (a === b) return true;
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false;
+  }
+}
 
 export interface LeashConfig {
   gatewayUrl: string;
+  /** The Leash console, for links in messages. */
+  appUrl?: string;
   token?: string;
   approvalTimeoutSeconds: number;
   agentId?: string;
@@ -25,6 +50,7 @@ export interface LeashConfig {
 const FileConfigSchema = z
   .object({
     gatewayUrl: z.url(),
+    appUrl: z.url(),
     token: z.string().min(1),
     approvalTimeoutSeconds: z.coerce.number().int().positive(),
     agentId: z.string().min(1),
@@ -37,6 +63,7 @@ type FileConfig = z.infer<typeof FileConfigSchema>;
 
 const ENV_KEYS: Record<string, keyof FileConfig> = {
   LEASH_GATEWAY_URL: "gatewayUrl",
+  LEASH_APP_URL: "appUrl",
   LEASH_TOKEN: "token",
   LEASH_APPROVAL_TIMEOUT_SECONDS: "approvalTimeoutSeconds",
   LEASH_AGENT_ID: "agentId",
@@ -120,35 +147,42 @@ export interface LoadConfigOptions {
   env?: Record<string, string | undefined>;
   home?: string;
   leashRoot?: string;
+  /** Read `.env.local` files too. On when running from source; off for the compiled binary. */
+  dev?: boolean;
 }
 
 /**
- * Config precedence, highest first: environment, the project's `.leash/config.json`, the project's
- * `.env.local`, the leash repo's `.env.local` (written by bootstrap), `~/.leash/config.json`.
+ * Config precedence, highest first: environment, the project's `.leash/config.json`,
+ * `~/.leash/config.json` (written by the installer), then in dev only the project's `.env.local`
+ * and the leash repo's `.env.local` (written by bootstrap).
  */
 export function loadConfig(options: LoadConfigOptions = {}): LeashConfig {
   const cwd = options.cwd ?? process.cwd();
   const env = options.env ?? process.env;
   const home = options.home ?? homedir();
   const leashRoot = options.leashRoot ?? LEASH_REPO_ROOT;
+  const dev = options.dev ?? !COMPILED;
 
   const layers: { source: string; values: FileConfig }[] = [];
   const add = (source: string | undefined, read: (p: string) => FileConfig) => {
-    if (!source || layers.some((l) => l.source === source) || !existsSync(source)) return;
+    if (!source || !existsSync(source) || layers.some((l) => samePath(l.source, source))) return;
     const values = read(source);
     if (Object.keys(values).length > 0) layers.push({ source, values });
   };
   layers.push({ source: "env", values: fromEnvRecord(env) });
   add(nearest(cwd, join(".leash", "config.json")), readJson);
-  add(nearest(cwd, ".env.local"), readEnvFile);
-  add(join(leashRoot, ".env.local"), readEnvFile);
-  add(join(home, ".leash", "config.json"), readJson);
+  add(join(leashHome(home), "config.json"), readJson);
+  if (dev) {
+    add(nearest(cwd, ".env.local"), readEnvFile);
+    add(join(leashRoot, ".env.local"), readEnvFile);
+  }
 
   const merged: FileConfig = {};
   for (const layer of [...layers].reverse()) Object.assign(merged, layer.values);
 
   return {
     gatewayUrl: (merged.gatewayUrl ?? DEFAULT_GATEWAY_URL).replace(/\/+$/, ""),
+    appUrl: merged.appUrl?.replace(/\/+$/, ""),
     token: merged.token,
     approvalTimeoutSeconds: merged.approvalTimeoutSeconds ?? DEFAULT_APPROVAL_TIMEOUT_SECONDS,
     agentId: merged.agentId,

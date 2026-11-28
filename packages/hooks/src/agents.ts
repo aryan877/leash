@@ -23,7 +23,14 @@ export interface HookResult {
   exitCode: number;
 }
 
-export const hookNames = ["claude-code", "codex", "cursor", "gemini", "copilot", "opencode"] as const;
+export const hookNames = [
+  "claude-code",
+  "codex",
+  "cursor",
+  "gemini",
+  "copilot",
+  "opencode",
+] as const;
 export type HookName = (typeof hookNames)[number];
 
 export type Parsed =
@@ -64,7 +71,10 @@ function parseWith<T>(
   return { ok: true, event: name, call: governed(name) ? toCall(parsed.data) : null };
 }
 
-const is = (...names: string[]) => (event: string | undefined) => !event || names.includes(event);
+const is =
+  (...names: string[]) =>
+  (event: string | undefined) =>
+    !event || names.includes(event);
 const eventOf = (data: { hook_event_name?: string }) => data.hook_event_name;
 
 const claudeCode: AgentAdapter = {
@@ -73,7 +83,8 @@ const claudeCode: AgentAdapter = {
   tool: "claude-code",
   idPrefix: "claude-code",
   docs: "https://code.claude.com/docs/en/hooks",
-  parse: (p) => parseWith(ClaudeCodePayloadSchema, p, (d) => fromClaudeCode(d), eventOf, is("PreToolUse")),
+  parse: (p) =>
+    parseWith(ClaudeCodePayloadSchema, p, (d) => fromClaudeCode(d), eventOf, is("PreToolUse")),
   canAsk: () => true,
   output(verdict) {
     if (verdict.outcome === "pass") return ok();
@@ -103,7 +114,9 @@ const codex: AgentAdapter = {
   output(verdict) {
     if (verdict.outcome === "pass") return ok();
     if (verdict.outcome === "deny") return block(verdict.reason);
-    return json({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: verdict.reason } });
+    return json({
+      hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: verdict.reason },
+    });
   },
   unreadable: block,
 };
@@ -131,7 +144,13 @@ const copilot: AgentAdapter = {
   idPrefix: "copilot-cli",
   docs: "https://docs.github.com/en/copilot/reference/hooks-reference#pretooluse-decision-control",
   parse: (p) =>
-    parseWith(CopilotPayloadSchema, p, (d) => fromCopilot(d), eventOf, is("PreToolUse", "preToolUse")),
+    parseWith(
+      CopilotPayloadSchema,
+      p,
+      (d) => fromCopilot(d),
+      eventOf,
+      is("PreToolUse", "preToolUse"),
+    ),
   canAsk: () => true,
   output(verdict) {
     if (verdict.outcome === "pass") return ok();
@@ -150,17 +169,30 @@ const cursor: AgentAdapter = {
   tool: "cursor",
   idPrefix: "cursor",
   docs: "https://cursor.com/docs/agent/hooks",
-  parse: (p) => parseWith(CursorPayloadSchema, p, (d) => fromCursor(d), eventOf, () => true),
+  parse: (p) =>
+    parseWith(
+      CursorPayloadSchema,
+      p,
+      (d) => fromCursor(d),
+      eventOf,
+      () => true,
+    ),
   // preToolUse accepts "ask" but doesn't enforce it, and beforeReadFile is allow/deny only.
   canAsk: (event) => CURSOR_ASKS.has(event ?? ""),
   output(verdict, event) {
     if (!CURSOR_PERMISSION.has(event ?? "")) return ok("{}");
     if (verdict.outcome === "pass") return json({ permission: "allow" });
     const first = verdict.reason.split("\n")[0] ?? verdict.reason;
-    if (event === "beforeReadFile") return json({ permission: verdict.outcome, user_message: first });
-    return json({ permission: verdict.outcome, user_message: first, agent_message: verdict.reason });
+    if (event === "beforeReadFile")
+      return json({ permission: verdict.outcome, user_message: first });
+    return json({
+      permission: verdict.outcome,
+      user_message: first,
+      agent_message: verdict.reason,
+    });
   },
-  unreadable: (message) => json({ permission: "deny", user_message: message, agent_message: message }),
+  unreadable: (message) =>
+    json({ permission: "deny", user_message: message, agent_message: message }),
 };
 
 const opencode: AgentAdapter = {
@@ -169,7 +201,14 @@ const opencode: AgentAdapter = {
   tool: "opencode",
   idPrefix: "opencode",
   docs: "https://opencode.ai/v1/docs/plugins",
-  parse: (p) => parseWith(OpenCodePayloadSchema, p, (d) => fromOpenCode(d), () => undefined, () => true),
+  parse: (p) =>
+    parseWith(
+      OpenCodePayloadSchema,
+      p,
+      (d) => fromOpenCode(d),
+      () => undefined,
+      () => true,
+    ),
   // A plugin can only throw, so "ask" blocks with the reason (packages/hooks/opencode/leash.ts).
   canAsk: () => false,
   output(verdict) {

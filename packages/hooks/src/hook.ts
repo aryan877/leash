@@ -58,7 +58,12 @@ export function withoutAsk(verdict: Verdict, label: string): Verdict {
 }
 
 /** Appends `{payload, verdict}` to $LEASH_HOOK_LOG, for recording real payloads. Never throws. */
-function record(env: Record<string, string | undefined>, hook: string, payload: unknown, verdict: unknown) {
+function record(
+  env: Record<string, string | undefined>,
+  hook: string,
+  payload: unknown,
+  verdict: unknown,
+) {
   const file = env.LEASH_HOOK_LOG;
   if (!file) return;
   // Cursor's beforeReadFile sends the whole file; don't copy secrets into a log.
@@ -89,7 +94,11 @@ function parseJson(stdin: string): unknown {
  * agent shares one path: normalise, classify locally (no network for ordinary work), ask the
  * gateway and wait for a human if needed, fail closed if the gateway can't answer.
  */
-export async function runHook(name: HookName, stdin: string, deps: HookDeps = {}): Promise<HookResult> {
+export async function runHook(
+  name: HookName,
+  stdin: string,
+  deps: HookDeps = {},
+): Promise<HookResult> {
   const agent = agents[name];
   const env = deps.env ?? process.env;
   const payload = parseJson(stdin);

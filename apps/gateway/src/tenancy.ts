@@ -73,6 +73,12 @@ export interface FlagsmithStatus {
   connectedBy?: string;
 }
 
+/** GET /v1/whoami: the organisation and agent token behind an `lsh_` bearer. */
+export interface WhoAmI {
+  organization: { id: string; name: string; slug: string };
+  token: { name: string; prefix: string };
+}
+
 /** What the HTTP layer needs: one org's service per caller, plus org-level operations. */
 export interface Tenancy {
   readonly multiTenant: boolean;
@@ -81,6 +87,8 @@ export interface Tenancy {
   /** The org a webhook is for and the secret its signature must match; undefined if unknown. */
   webhook(orgId: string | undefined): Promise<{ orgId: string; secret: string } | undefined>;
   health(orgId: string | undefined): Promise<{ ok: boolean; flagsmith: boolean }>;
+  /** The token's organisation and name; undefined once it's revoked. Multi-tenant only. */
+  whoami?(orgId: string, tokenId: string): Promise<WhoAmI | undefined>;
   flagsmithStatus?(orgId: string): Promise<FlagsmithStatus>;
   connect?(
     orgId: string,

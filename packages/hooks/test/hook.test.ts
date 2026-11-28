@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { agents } from "../src/agents";
 import { evaluate, failClosed } from "../src/decide";
 import { createGatewayClient } from "../src/gateway-client";
-import { agents } from "../src/agents";
 import { runHook } from "../src/hook";
 import { bashPayload, critical, decision, deps, high, json, mockFetch, refused } from "./helpers";
 
@@ -45,7 +45,8 @@ describe("leash hook claude-code", () => {
 
   test("risky: POSTs /v1/decide with bearer token, wait:true, agent identity and findings", async () => {
     const { fetch, calls } = mockFetch(() => json(decision("deny")));
-    const result = await runHook("claude-code", 
+    const result = await runHook(
+      "claude-code",
       bashPayload('npx prisma migrate diff --shadow-database-url "$PROD_DATABASE_URL"'),
       deps({ fetch, findings: [critical] }),
     );
@@ -102,7 +103,8 @@ describe("leash hook claude-code", () => {
       json(decision("ask", { approvalId: "apr_9", reason: "no one answered" })),
     );
     const crit = parse(
-      (await runHook("claude-code", bashPayload("x"), deps({ fetch, findings: [critical] }))).stdout,
+      (await runHook("claude-code", bashPayload("x"), deps({ fetch, findings: [critical] })))
+        .stdout,
     );
     expect(crit.permissionDecision).toBe("deny");
     expect(crit.permissionDecisionReason).toContain("apr_9");
@@ -110,7 +112,8 @@ describe("leash hook claude-code", () => {
       json(decision("ask", { findings: [high], approvalId: "apr_9", reason: "no one answered" })),
     );
     const hi = parse(
-      (await runHook("claude-code", bashPayload("x"), deps({ fetch: fetch2, findings: [high] }))).stdout,
+      (await runHook("claude-code", bashPayload("x"), deps({ fetch: fetch2, findings: [high] })))
+        .stdout,
     );
     expect(hi.permissionDecision).toBe("ask");
   });
@@ -139,7 +142,8 @@ describe("fail closed", () => {
   test("gateway unreachable: critical → deny with a clear reason", async () => {
     const hso = parse(
       (
-        await runHook("claude-code", 
+        await runHook(
+          "claude-code",
           bashPayload("x"),
           deps({ fetch: refused, findings: [critical, high] }),
         )
@@ -170,7 +174,8 @@ describe("fail closed", () => {
     for (const respond of responses) {
       const { fetch } = mockFetch(respond);
       const hso = parse(
-        (await runHook("claude-code", bashPayload("x"), deps({ fetch, findings: [critical] }))).stdout,
+        (await runHook("claude-code", bashPayload("x"), deps({ fetch, findings: [critical] })))
+          .stdout,
       );
       expect(hso.permissionDecision).toBe("deny");
     }
@@ -200,7 +205,8 @@ describe("fail closed", () => {
   });
 
   test("a classify() crash asks a human instead of guessing", async () => {
-    const result = await runHook("claude-code", 
+    const result = await runHook(
+      "claude-code",
       bashPayload("x"),
       deps({
         classify: () => {

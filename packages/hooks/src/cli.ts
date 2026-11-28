@@ -2,8 +2,9 @@
 /**
  * leash: put every dangerous AI-agent power behind a Flagsmith switch. Run `leash help`.
  */
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { relative, resolve } from "node:path";
 import {
   type ActionInput,
   CapabilityIdSchema,
@@ -12,10 +13,18 @@ import {
   type Finding,
   type KillSwitch,
 } from "@leash/core";
-import { agents, hookNames, isHookName } from "./agents";
+import { agents, type HookName, hookNames, isHookName } from "./agents";
 import { c } from "./ansi";
-import { LEASH_REPO_ROOT, loadConfig } from "./config";
-import { detectAgents, inUse } from "./detect";
+import {
+  COMPILED,
+  LEASH_REPO_ROOT,
+  type LeashConfig,
+  leashHome,
+  loadConfig,
+  samePath,
+  VERSION,
+} from "./config";
+import { detectAgents, detectUserAgents, inUse, onMachine } from "./detect";
 import {
   applySetup,
   CAP_FLAGS_JQ,
@@ -31,14 +40,24 @@ import {
 import { createGatewayClient, GatewayError } from "./gateway-client";
 import { runHook } from "./hook";
 import { resolveAgent, shortHostname } from "./identity";
-import { type InstallResult, installClaudeCode, installers } from "./install";
+import {
+  CLI_PATH,
+  configPath,
+  hookCommand,
+  type InstallResult,
+  installedCommand,
+  installers,
+  launcher,
+  uninstall,
+  userConfigPath,
+} from "./install";
 
 interface Args {
   positionals: string[];
   flags: Record<string, string | true>;
 }
 
-const BOOLEAN_FLAGS = new Set(["global", "json", "help", "yes"]);
+const BOOLEAN_FLAGS = new Set(["global", "json", "help", "yes", "version"]);
 
 export function parseArgs(argv: string[]): Args {
   const positionals: string[] = [];
@@ -73,11 +92,15 @@ const AGENTS = hookNames.join("|");
 const USAGE = `${c.bold("leash")} — every dangerous agent power behind a Flagsmith switch
 
   leash hook <agent>                   the agent's pre-tool hook (JSON on stdin)
-  leash install <agent> [--project <dir>]     agent: ${AGENTS}
-  leash install detected [--project <dir>]    every agent this repo uses
-  leash install claude-code --global          ~/.claude/settings.json
+  leash install <agent>... [--project <dir>]  agent: ${AGENTS}
+  leash install <agent> --global              user-level config, e.g. ~/.claude/settings.json
+  leash install detected [--global | --project <dir>]   every agent this machine (or repo) uses
+  leash uninstall [--agent <agent|all>] [--global | --project <dir>]   only Leash's own entries
   leash install flagsmith-cli          Flagsmith CLI v2 into <leash>/.tools/bin
-  leash detect [--project <dir>] [--json]     which agents this repo uses
+  leash detect [--global | --project <dir>] [--json]   which agents are used, and hooked
+  leash doctor [--project <dir>] [--json]     gateway, token, hooks per agent
+  leash whoami [--json]                which organisation this token belongs to
+  leash version
   leash setup plan|apply|verify [--json] [--yes] [--flagsmith-project <id>] [--flagsmith-environment <key>]
   leash check "<command>" [--read <path>] [--write <path>] [--fetch <url>] [--json]
   leash kill [on|off] [--reason <text>] [--via flagsmith|gateway]
@@ -87,8 +110,9 @@ const USAGE = `${c.bold("leash")} — every dangerous agent power behind a Flags
 Risky calls wait for a human up to LEASH_APPROVAL_TIMEOUT_SECONDS; each agent's hook timeout
 is set 30 s longer. Agents without an "ask" (Codex, Gemini, Cursor reads/writes, OpenCode) get
 allow or deny once the human answers in the console.
-Config: env (LEASH_GATEWAY_URL, LEASH_TOKEN, LEASH_APPROVAL_TIMEOUT_SECONDS, LEASH_AGENT_ID),
-then .leash/config.json, then .env.local (project, then the leash repo), then ~/.leash/config.json.`;
+Config: env (LEASH_GATEWAY_URL, LEASH_TOKEN, LEASH_APP_URL, LEASH_APPROVAL_TIMEOUT_SECONDS,
+LEASH_AGENT_ID), then the project's .leash/config.json, then ~/.leash/config.json (written by the
+installer), then, running from source only, .env.local (the project's, then the leash repo's).`;
 
 class UsageError extends Error {}
 
@@ -149,7 +173,8 @@ async function cmdCheck(args: Args): Promise<number> {
     action = { kind: "shell", toolName: "Bash", command, cwd };
   }
   const findings = classify(action);
-  if (args.flags.json) await asJson({ findings: findings.map((f) => `${f.capability}:${f.severity}:${f.rule}`) });
+  if (args.flags.json)
+    await asJson({ findings: findings.map((f) => `${f.capability}:${f.severity}:${f.rule}`) });
   else await writeOut(printFindings(findings));
   return 0;
 }
@@ -171,44 +196,119 @@ function printInstall(results: InstallResult[], config: ReturnType<typeof loadCo
   return lines.join("\n");
 }
 
+/** Where install/uninstall/detect act: the user's own config (--global) or a project's. */
+function scopeOf(args: Args) {
+  const projectFlag = flag(args, "project");
+  if (args.flags.global && projectFlag)
+    throw new UsageError("use --global or --project <dir>, not both");
+  const project = resolve(projectFlag ?? process.cwd());
+  const home = args.flags.global ? homedir() : undefined;
+  const pathOf = (agent: HookName) =>
+    home ? userConfigPath(agent, home) : configPath(agent, project);
+  return { project, home, pathOf, where: home ? "this machine (user-level)" : project };
+}
+
 async function cmdInstall(args: Args): Promise<number> {
   const target = args.positionals[0];
   if (target === "flagsmith-cli") {
     const r = installFlagsmithCli();
-    await writeOut(r.ok ? `${c.green("✓")} ${r.stdout.split("\n").filter(Boolean).slice(-2, -1)[0] ?? r.stdout}` : r.stderr);
+    await writeOut(
+      r.ok
+        ? `${c.green("✓")} ${r.stdout.split("\n").filter(Boolean).slice(-2, -1)[0] ?? r.stdout}`
+        : r.stderr,
+    );
     return r.ok ? 0 : 1;
   }
-  const project = resolve(flag(args, "project") ?? process.cwd());
+  const { project, home, where } = scopeOf(args);
   const config = loadConfig({ cwd: project });
   const options = {
     projectDir: project,
-    bunPath: process.execPath,
+    ...launcher(),
     timeoutSeconds: config.approvalTimeoutSeconds + 30,
+    ...(home ? { home } : {}),
   };
-  let results: InstallResult[];
-  if (target === "claude-code" && args.flags.global) {
-    results = [installClaudeCode({ ...options, settingsPath: join(homedir(), ".claude", "settings.json") })];
-  } else if (isHookName(target)) {
-    if (args.flags.global) throw new UsageError("--global is only for claude-code; use --project <dir>");
-    results = [installers[target](options)];
+  let installed: HookName[];
+  if (isHookName(target)) {
+    const named = args.positionals.filter(isHookName);
+    if (named.length !== args.positionals.length) {
+      throw new UsageError(`usage: leash install <${AGENTS}>... [--global | --project <dir>]`);
+    }
+    installed = [...new Set(named)];
   } else if (target === "detected") {
-    const found = inUse(detectAgents(project));
-    if (found.length === 0) {
-      await writeOut(`${c.amber("•")} no agent config found in ${project}; name one: leash install <${AGENTS}>`);
+    installed = (home ? onMachine(detectUserAgents(home)) : inUse(detectAgents(project))).map(
+      (a) => a.agent,
+    );
+    if (installed.length === 0) {
+      await writeOut(
+        `${c.amber("•")} no agent found on ${where}; name one: leash install <${AGENTS}>${home ? " --global" : ""}`,
+      );
       return 1;
     }
-    results = found.map((a) => installers[a.agent](options));
   } else {
-    throw new UsageError(`usage: leash install <${AGENTS}|detected|flagsmith-cli> [--project <dir>]`);
+    throw new UsageError(
+      `usage: leash install <${AGENTS}|detected|flagsmith-cli> [--global | --project <dir>]`,
+    );
   }
-  if (args.flags.json) await asJson(results.map((r) => ({ path: relative(project, r.path), changed: r.changed })));
-  else await writeOut(printInstall(results, config));
+  const results = installed.map((agent) => installers[agent](options));
+  if (args.flags.json) {
+    await asJson(
+      results.map((r, i) => ({
+        agent: installed[i],
+        path: home ? r.path : relative(project, r.path),
+        changed: r.changed,
+      })),
+    );
+  } else await writeOut(printInstall(results, config));
+  return 0;
+}
+
+async function cmdUninstall(args: Args): Promise<number> {
+  const named = flag(args, "agent") ?? args.positionals[0] ?? "all";
+  if (named !== "all" && !isHookName(named)) {
+    throw new UsageError(
+      `usage: leash uninstall [--agent <${AGENTS}|all>] [--global | --project <dir>]`,
+    );
+  }
+  // Without --project, undo what the installer did: the user-level hooks.
+  const scope = scopeOf(
+    flag(args, "project") ? args : { ...args, flags: { ...args.flags, global: true } },
+  );
+  const which: HookName[] = named === "all" ? [...hookNames] : [named];
+  const results = which.map((agent) => ({ agent, ...uninstall(agent, scope.pathOf(agent)) }));
+  if (args.flags.json) {
+    await asJson(results.map((r) => ({ agent: r.agent, path: r.path, changed: r.changed })));
+    return 0;
+  }
+  const removed = results.filter((r) => r.changed);
+  const lines = removed.map(
+    (r) => `${c.green("✓")} ${agents[r.agent].label.padEnd(12)} ${r.notes[0]}`,
+  );
+  if (removed.length === 0)
+    lines.push(`${c.dim("•")} no Leash hooks on ${scope.where}; nothing changed`);
+  else if (removed.length < results.length && named === "all") {
+    lines.push(
+      c.dim(
+        `  no Leash hook for ${results
+          .filter((r) => !r.changed)
+          .map((r) => agents[r.agent].label)
+          .join(", ")}`,
+      ),
+    );
+  }
+  if (COMPILED && removed.length > 0 && !flag(args, "project")) {
+    lines.push(
+      c.dim(
+        `  The binary and token stay in ${leashHome()}; rm -rf ${leashHome()} removes them too.`,
+      ),
+    );
+  }
+  await writeOut(lines.join("\n"));
   return 0;
 }
 
 async function cmdDetect(args: Args): Promise<number> {
-  const project = resolve(flag(args, "project") ?? process.cwd());
-  const found = detectAgents(project);
+  const { project, home, where } = scopeOf(args);
+  const found = home ? detectUserAgents(home) : detectAgents(project);
   if (args.flags.json) {
     await asJson(
       found
@@ -217,9 +317,9 @@ async function cmdDetect(args: Args): Promise<number> {
     );
     return 0;
   }
-  const lines = [`${c.bold("agents")} in ${project}`];
+  const lines = [`${c.bold("agents")} on ${where}`];
   for (const a of found) {
-    const used = a.signals.length > 0 || a.leash;
+    const used = a.signals.length > 0 || a.leash || (home !== undefined && a.onPath);
     lines.push(
       `  ${(used ? c.bold : c.dim)(agents[a.agent].label.padEnd(12))} ${a.leash ? c.green("on a Leash") : used ? c.amber("not hooked") : c.dim("not used")}  ${c.dim([...a.signals, a.onPath ? "CLI on PATH" : ""].filter(Boolean).join(", "))}`,
     );
@@ -232,7 +332,9 @@ async function cmdDetect(args: Args): Promise<number> {
 
 function flagsmith(args: Args): FlagsmithCli | undefined {
   const scope = [
-    ...(flag(args, "flagsmith-project") ? ["--project", flag(args, "flagsmith-project") as string] : []),
+    ...(flag(args, "flagsmith-project")
+      ? ["--project", flag(args, "flagsmith-project") as string]
+      : []),
     ...(flag(args, "flagsmith-environment")
       ? ["--environment", flag(args, "flagsmith-environment") as string]
       : []),
@@ -254,23 +356,35 @@ async function cmdSetup(args: Args): Promise<number> {
       { command: "git status", risky: false },
     ].map((t) => {
       const found = classify({ kind: "shell", toolName: "Bash", command: t.command });
-      return { name: `leash check '${t.command}'`, ok: found.length > 0 === t.risky, detail: found.map((f) => f.capability).join(",") || "ordinary" };
+      return {
+        name: `leash check '${t.command}'`,
+        ok: found.length > 0 === t.risky,
+        detail: found.map((f) => f.capability).join(",") || "ordinary",
+      };
     });
     const passed = [...checks, ...leash].every((x) => x.ok);
     if (args.flags.json) {
       await asJson({
         ok: passed,
-        checks: [...checks.map((x) => ({ check: x.name, ok: x.ok, got: x.detail })), ...leash.map((x) => ({ check: x.name, ok: x.ok, got: x.detail }))],
+        checks: [
+          ...checks.map((x) => ({ check: x.name, ok: x.ok, got: x.detail })),
+          ...leash.map((x) => ({ check: x.name, ok: x.ok, got: x.detail })),
+        ],
       });
     } else {
-      const lines = checks.map((x) => `${x.ok ? c.green("✓") : c.red("✖")} ${x.name.padEnd(38)} ${c.dim(x.detail)}\n    ${c.gray(`$ ${x.display}`)}`);
-      for (const x of leash) lines.push(`${x.ok ? c.green("✓") : c.red("✖")} ${x.name.padEnd(38)} ${c.dim(x.detail)}`);
+      const lines = checks.map(
+        (x) =>
+          `${x.ok ? c.green("✓") : c.red("✖")} ${x.name.padEnd(38)} ${c.dim(x.detail)}\n    ${c.gray(`$ ${x.display}`)}`,
+      );
+      for (const x of leash)
+        lines.push(`${x.ok ? c.green("✓") : c.red("✖")} ${x.name.padEnd(38)} ${c.dim(x.detail)}`);
       lines.push(passed ? c.green("all checks passed") : c.red("some checks failed"));
       await writeOut(lines.join("\n"));
     }
     return passed ? 0 : 1;
   }
-  if (step !== "plan" && step !== "apply") throw new UsageError("usage: leash setup plan|apply|verify");
+  if (step !== "plan" && step !== "apply")
+    throw new UsageError("usage: leash setup plan|apply|verify");
   const plan = planSetup(cli);
   const caps = plan.existing.filter((e) => e.startsWith("cap_")).length;
   const others = plan.existing.filter((e) => !e.startsWith("cap_"));
@@ -290,16 +404,28 @@ async function cmdSetup(args: Args): Promise<number> {
         lines.push(`  ${i + 1}. ${ch.summary}`, `     ${c.gray(`$ ${ch.display}`)}`);
       });
       for (const w of plan.warnings) lines.push(c.amber(`! ${w}`));
-      if (plan.changes.length) lines.push(c.dim("Nothing has changed. After a human approves: leash setup apply --yes"));
+      if (plan.changes.length)
+        lines.push(c.dim("Nothing has changed. After a human approves: leash setup apply --yes"));
       await writeOut(lines.join("\n"));
     }
     return step === "apply" && plan.changes.length > 0 ? 1 : 0;
   }
   const applied = applySetup(cli, plan);
   const ok = applied.every((a) => a.ok);
-  if (args.flags.json) await asJson({ ok, applied: applied.map((a) => ({ summary: a.summary, ok: a.ok, ...(a.error ? { error: a.error } : {}) })) });
+  if (args.flags.json)
+    await asJson({
+      ok,
+      applied: applied.map((a) => ({
+        summary: a.summary,
+        ok: a.ok,
+        ...(a.error ? { error: a.error } : {}),
+      })),
+    });
   else {
-    const lines = applied.map((a) => `${a.ok ? c.green("✓") : c.red("✖")} ${a.summary}${a.error ? `\n    ${c.red(a.error)}` : ""}`);
+    const lines = applied.map(
+      (a) =>
+        `${a.ok ? c.green("✓") : c.red("✖")} ${a.summary}${a.error ? `\n    ${c.red(a.error)}` : ""}`,
+    );
     if (applied.length === 0) lines.push(c.green("nothing to apply — Flagsmith is set up"));
     await writeOut(lines.join("\n"));
   }
@@ -308,13 +434,156 @@ async function cmdSetup(args: Args): Promise<number> {
 
 // ── gateway ──────────────────────────────────────────────────────────────────────────────────
 
-function client() {
-  const config = loadConfig();
+function client(cwd?: string) {
+  const config = loadConfig(cwd ? { cwd } : {});
   return { config, gateway: createGatewayClient({ url: config.gatewayUrl, token: config.token }) };
 }
 
+const tokenHint = (token: string | undefined) => (token ? `${token.slice(0, 10)}…` : "not set");
+
+/** whoami, with the failure said in plain words: no token, gateway unreachable, or token refused. */
+async function identify(config: LeashConfig, gateway: ReturnType<typeof createGatewayClient>) {
+  if (!config.token) {
+    return {
+      ok: false as const,
+      error:
+        "no agent token: run the installer from the console (Agent tokens), or set LEASH_TOKEN",
+    };
+  }
+  try {
+    return { ok: true as const, me: await gateway.whoami() };
+  } catch (error) {
+    const e = error as GatewayError;
+    const tokens = config.appUrl ? ` Create a new one in the console: ${config.appUrl}` : "";
+    const error_ =
+      e.kind === "unreachable" || e.kind === "timeout"
+        ? `can't reach the Leash gateway at ${config.gatewayUrl} (${e.message}). Is it running, and is that the right URL?`
+        : e.status === 401
+          ? `the gateway at ${config.gatewayUrl} doesn't accept token ${tokenHint(config.token)}: it's unknown or revoked.${tokens}`
+          : e.status === 404
+            ? `the gateway at ${config.gatewayUrl} has no /v1/whoami; it's older than this leash (${VERSION}).`
+            : `the gateway at ${config.gatewayUrl} answered: ${e.message}`;
+    return { ok: false as const, error: error_, status: e.status };
+  }
+}
+
+async function cmdWhoami(args: Args): Promise<number> {
+  const { config, gateway } = client();
+  const who = await identify(config, gateway);
+  if (args.flags.json) {
+    await asJson(who.ok ? { ...who.me, gatewayUrl: config.gatewayUrl } : { error: who.error });
+    return who.ok ? 0 : 1;
+  }
+  if (!who.ok) {
+    process.stderr.write(`${c.red("leash:")} ${who.error}\n`);
+    return 1;
+  }
+  const { organization: org, token } = who.me;
+  await writeOut(
+    `${c.bold(org.name)} ${c.dim(`(${org.slug})`)} · token “${token.name}” ${c.dim(`${token.prefix}…`)} · ${c.dim(config.gatewayUrl)}`,
+  );
+  return 0;
+}
+
+/** Hooks per agent, user-level and (when given or not the home folder) the project's. */
+function hookReport(project: string | undefined) {
+  const expected = launcher();
+  const rows: {
+    agent: HookName;
+    scope: "user" | "project";
+    path: string;
+    command?: string;
+    current: boolean;
+  }[] = [];
+  for (const agent of hookNames) {
+    const user = userConfigPath(agent, homedir());
+    const local = project ? configPath(agent, project) : undefined;
+    const scopes: ["user" | "project", string][] = [["user", user]];
+    if (local && !samePath(local, user)) scopes.push(["project", local]);
+    for (const [scope, path] of scopes) {
+      const command = installedCommand(agent, path);
+      const want = hookCommand(agent, expected.bunPath, expected.cliPath);
+      const current = command === want;
+      rows.push({ agent, scope, path, ...(command ? { command } : {}), current });
+    }
+  }
+  return rows;
+}
+
+async function cmdDoctor(args: Args): Promise<number> {
+  const projectFlag = flag(args, "project");
+  const project = projectFlag
+    ? resolve(projectFlag)
+    : samePath(process.cwd(), homedir())
+      ? undefined
+      : process.cwd();
+  const { config, gateway } = client(project);
+  const [health, who] = await Promise.all([
+    gateway.health().then(
+      (h) => ({ ok: true as const, h }),
+      (error: GatewayError) => ({ ok: false as const, error: error.message }),
+    ),
+    identify(config, gateway),
+  ]);
+  const hooks = hookReport(project);
+  const hooked = hooks.filter((h) => h.command);
+  const hookedAgents = new Set(hooked.map((h) => h.agent)).size;
+  const ok = health.ok && who.ok && hooked.length > 0;
+  if (args.flags.json) {
+    await asJson({
+      ok,
+      version: VERSION,
+      binary: COMPILED ? process.execPath : null,
+      gatewayUrl: config.gatewayUrl,
+      sources: config.sources,
+      gateway: health.ok ? health.h : { ok: false, error: health.error },
+      whoami: who.ok ? who.me : { error: who.error },
+      hooks,
+    });
+    return ok ? 0 : 1;
+  }
+  const mark = (good: boolean) => (good ? c.green("✓") : c.red("✖"));
+  const homes = [homedir(), realpathSync(homedir())];
+  const tidy = (p: string) => {
+    const home = homes.find((h) => p.startsWith(`${h}/`));
+    return home ? `~${p.slice(home.length)}` : p;
+  };
+  const lines = [
+    `${c.dim("•")} ${"leash".padEnd(9)} ${VERSION} ${c.dim(COMPILED ? tidy(process.execPath) : `from source, ${tidy(CLI_PATH)}`)}`,
+    `${c.dim("•")} ${"config".padEnd(9)} ${config.sources.map(tidy).join(c.dim(" > ")) || c.amber("none (defaults)")}`,
+    `${mark(health.ok)} ${"gateway".padEnd(9)} ${config.gatewayUrl} ${
+      health.ok
+        ? `${c.green("up")} ${c.dim("· flagsmith")} ${health.h.flagsmith ? c.green("✓") : c.amber("unreachable")}`
+        : c.red(`down: ${health.error}`)
+    }`,
+    `${mark(who.ok)} ${"token".padEnd(9)} ${
+      who.ok
+        ? `${c.bold(who.me.organization.name)} ${c.dim(`(${who.me.organization.slug}) · “${who.me.token.name}” ${who.me.token.prefix}…`)}`
+        : c.red(who.error)
+    }`,
+    `${mark(hooked.length > 0)} ${"hooks".padEnd(9)} ${hooked.length > 0 ? `${hookedAgents} agent${hookedAgents === 1 ? "" : "s"} on a Leash` : c.red("none installed: leash install <agent> --global")}`,
+  ];
+  for (const h of hooks) {
+    if (!h.command && h.scope === "project") continue;
+    const state = !h.command
+      ? c.dim("not installed")
+      : h.current
+        ? c.green("on a Leash")
+        : c.amber(
+            `runs ${h.command.replace(/ hook \S+$/, "")}; re-run leash install ${h.agent}${h.scope === "user" ? " --global" : ""}`,
+          );
+    lines.push(
+      `    ${agents[h.agent].label.padEnd(12)} ${h.scope.padEnd(7)} ${state}  ${c.dim(tidy(h.path))}`,
+    );
+  }
+  await writeOut(lines.join("\n"));
+  return ok ? 0 : 1;
+}
+
 function killLine(state: KillSwitch, via: string): string {
-  const label = state.on ? c.red(c.bold("ON — every risky agent action is refused")) : c.green("off");
+  const label = state.on
+    ? c.red(c.bold("ON — every risky agent action is refused"))
+    : c.green("off");
   return `kill switch ${label}${state.reason ? c.dim(` · ${state.reason}`) : ""}${state.changedAt ? c.dim(` · changed ${ago(state.changedAt)}`) : ""} ${c.dim(`(${via})`)}`;
 }
 
@@ -337,11 +606,17 @@ async function cmdKill(args: Args): Promise<number> {
       return 0;
     } catch (error) {
       if (via === "flagsmith") throw error;
-      await writeOut(c.amber(`• Flagsmith CLI failed (${(error as Error).message.split("\n")[0]}); using the gateway`));
+      await writeOut(
+        c.amber(
+          `• Flagsmith CLI failed (${(error as Error).message.split("\n")[0]}); using the gateway`,
+        ),
+      );
     }
   }
   const { gateway } = client();
-  const state = want ? await gateway.setKill(want === "on", flag(args, "reason")) : await gateway.kill();
+  const state = want
+    ? await gateway.setKill(want === "on", flag(args, "reason"))
+    : await gateway.kill();
   await writeOut(killLine(state, "gateway"));
   return 0;
 }
@@ -356,9 +631,12 @@ async function cmdGrant(args: Args): Promise<number> {
   const capability = cap.data;
   const max = capabilities[capability].maxGrantMinutes;
   if (minutes > max)
-    await writeOut(c.amber(`note: ${capability} allows at most ${max} min; the gateway may cap it.`));
+    await writeOut(
+      c.amber(`note: ${capability} allows at most ${max} min; the gateway may cap it.`),
+    );
   const { config, gateway } = client();
-  const by = flag(args, "by") ?? resolveAgent({ tool: "other", cwd: process.cwd(), config: {} }).owner;
+  const by =
+    flag(args, "by") ?? resolveAgent({ tool: "other", cwd: process.cwd(), config: {} }).owner;
 
   // Grants are made by approving a waiting request (POST /v1/approvals/:id).
   const pending = await gateway.approvals("pending");
@@ -377,15 +655,28 @@ async function cmdGrant(args: Args): Promise<number> {
     return 0;
   }
   try {
-    const grant = await gateway.createGrant({ agentId, capability, minutes, ...(by ? { by } : {}) });
-    await writeOut(`${c.green("✓")} granted ${capability} to ${agentId} until ${grant.expiresAt} (${grant.id})`);
+    const grant = await gateway.createGrant({
+      agentId,
+      capability,
+      minutes,
+      ...(by ? { by } : {}),
+    });
+    await writeOut(
+      `${c.green("✓")} granted ${capability} to ${agentId} until ${grant.expiresAt} (${grant.id})`,
+    );
     return 0;
   } catch (error) {
-    if (error instanceof GatewayError && error.kind === "http" && [404, 405].includes(error.status ?? 0)) {
+    if (
+      error instanceof GatewayError &&
+      error.kind === "http" &&
+      [404, 405].includes(error.status ?? 0)
+    ) {
       await writeOut(
         [
           `${c.amber("•")} no pending request from ${agentId} needs ${capability}, and ${config.gatewayUrl} has no direct grant route.`,
-          c.dim("  Grants are created by approving a request: run this while the agent is waiting,"),
+          c.dim(
+            "  Grants are created by approving a request: run this while the agent is waiting,",
+          ),
           c.dim("  or approve it in the console (Approvals)."),
         ].join("\n"),
       );
@@ -396,15 +687,23 @@ async function cmdGrant(args: Args): Promise<number> {
 }
 
 function flagsmithSection(cli: FlagsmithCli | undefined): string[] {
-  if (!cli) return [`${c.bold("flagsmith")}    ${c.dim("CLI not installed (leash install flagsmith-cli)")}`];
+  if (!cli)
+    return [
+      `${c.bold("flagsmith")}    ${c.dim("CLI not installed (leash install flagsmith-cli)")}`,
+    ];
   try {
     const flags = capFlags(cli);
-    const where = cli.bin.startsWith(LEASH_REPO_ROOT) ? relative(LEASH_REPO_ROOT, cli.bin) : cli.bin;
+    const where = cli.bin.startsWith(LEASH_REPO_ROOT)
+      ? relative(LEASH_REPO_ROOT, cli.bin)
+      : cli.bin;
     const lines = [
       `${c.bold("flagsmith")}    ${flags.length} cap_* flags ${c.dim(`via ${where} flag list --jq '…'`)}`,
     ];
     for (const f of flags) {
-      const overrides = [f.segments && `${f.segments} segment`, f.identities && `${f.identities} identity`]
+      const overrides = [
+        f.segments && `${f.segments} segment`,
+        f.identities && `${f.identities} identity`,
+      ]
         .filter(Boolean)
         .join(", ");
       lines.push(
@@ -422,7 +721,15 @@ async function cmdStatus(args: Args): Promise<number> {
   const cli = flagsmith(args);
   if (args.flags.json) {
     const [health, kill] = await Promise.allSettled([gateway.health(), gateway.kill()]);
-    const flags = cli ? (() => { try { return capFlags(cli); } catch { return null; } })() : null;
+    const flags = cli
+      ? (() => {
+          try {
+            return capFlags(cli);
+          } catch {
+            return null;
+          }
+        })()
+      : null;
     await asJson({
       gateway: health.status === "fulfilled" ? health.value : { ok: false },
       kill: kill.status === "fulfilled" ? kill.value : null,
@@ -469,7 +776,9 @@ async function cmdStatus(args: Args): Promise<number> {
   if (grants.status === "fulfilled") {
     out.push(`${c.bold("grants")}       ${grants.value.length} active`);
     for (const g of grants.value) {
-      out.push(`  ${c.green(g.id)}  ${g.agentId}  ${g.capability}  ${c.dim(`expires ${ago(g.expiresAt)}`)}`);
+      out.push(
+        `  ${c.green(g.id)}  ${g.agentId}  ${g.capability}  ${c.dim(`expires ${ago(g.expiresAt)}`)}`,
+      );
     }
   } else out.push(`${c.bold("grants")}       ${c.red((grants.reason as Error).message)}`);
   out.push(...flagsmithSection(cli));
@@ -481,6 +790,10 @@ export async function main(argv: string[]): Promise<number> {
   const args = parseArgs(argv);
   const [command, ...rest] = args.positionals;
   const sub: Args = { positionals: rest, flags: args.flags };
+  if (command === "version" || args.flags.version) {
+    await writeOut(`leash ${VERSION}${COMPILED ? "" : " (from source)"}`);
+    return 0;
+  }
   if (!command || args.flags.help || command === "help") {
     await writeOut(USAGE);
     return command || args.flags.help ? 0 : 1;
@@ -496,6 +809,12 @@ export async function main(argv: string[]): Promise<number> {
     }
     case "install":
       return cmdInstall(sub);
+    case "uninstall":
+      return cmdUninstall(sub);
+    case "doctor":
+      return cmdDoctor(sub);
+    case "whoami":
+      return cmdWhoami(sub);
     case "detect":
       return cmdDetect(sub);
     case "setup":

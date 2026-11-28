@@ -39,10 +39,20 @@ export interface GatewayClientOptions {
 const HealthSchema = z.object({ ok: z.boolean(), flagsmith: z.boolean() }).loose();
 export type Health = z.infer<typeof HealthSchema>;
 
+const WhoAmISchema = z
+  .object({
+    organization: z.object({ id: z.string(), name: z.string(), slug: z.string() }).loose(),
+    token: z.object({ name: z.string(), prefix: z.string() }).loose(),
+  })
+  .loose();
+export type WhoAmI = z.infer<typeof WhoAmISchema>;
+
 export interface GatewayClient {
   readonly url: string;
   decide(request: DecideRequest, timeoutMs: number): Promise<Decision>;
   health(): Promise<Health>;
+  /** The organisation and token behind this agent token (GET /v1/whoami). */
+  whoami(): Promise<WhoAmI>;
   kill(): Promise<KillSwitch>;
   setKill(on: boolean, reason?: string): Promise<KillSwitch>;
   approvals(status?: Approval["status"]): Promise<Approval[]>;
@@ -125,6 +135,7 @@ export function createGatewayClient(options: GatewayClientOptions): GatewayClien
     url: base,
     decide: (request, timeoutMs) => call("POST", "/v1/decide", DecisionSchema, request, timeoutMs),
     health: () => call("GET", "/health", HealthSchema),
+    whoami: () => call("GET", "/v1/whoami", WhoAmISchema),
     kill: () => call("GET", "/v1/kill", KillSwitchSchema),
     setKill: (on, reason) =>
       call("POST", "/v1/kill", KillSwitchSchema, reason ? { on, reason } : { on }),

@@ -62,8 +62,12 @@ infra/compose.yml Postgres 16 (:5462) + Mailpit (SMTP :1025, UI :8025) for local
    flags, the kill switch, the `trusted-agents` segment, the earned-autonomy flag, experiment and
    metrics, the health provider and the webhook. Each step shows a live checklist.
 3. **Install on your agents:** create an agent token and copy a one-liner
-   (`bunx leash install claude-code --token lsh_…`) for Claude Code, Cursor, Codex, Gemini CLI, Copilot
-   CLI and OpenCode.
+   (`curl -fsSL <console>/install.sh | sh -s -- --token lsh_… --agent claude-code`) for Claude Code,
+   Cursor, Codex, Gemini CLI, Copilot CLI and OpenCode. The console serves the installer and the
+   standalone binaries (`bun run build:cli` → `dist/cli`). The installer verifies the binary's sha256,
+   puts it at `~/.leash/bin/leash`, checks the token with `GET /v1/whoami`, writes
+   `~/.leash/config.json` (mode 600), adds user-level hooks that run that binary, and runs
+   `leash doctor`. Undo: `~/.leash/bin/leash uninstall`.
 4. **Invite your team:** by email, with a role. The email has an accept link, and locally it lands in
    Mailpit.
 5. Approvals appear for every approver. Whoever answers first wins, and their name is on the grant.

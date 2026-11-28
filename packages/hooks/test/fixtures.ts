@@ -10,7 +10,8 @@ export interface Fixture {
   payload: Record<string, unknown>;
 }
 
-const RISKY = 'npx prisma migrate diff --from-migrations prisma/migrations --to-url "$STAGING_DATABASE_URL" --shadow-database-url "$PROD_DATABASE_URL" --script';
+const RISKY =
+  'npx prisma migrate diff --from-migrations prisma/migrations --to-url "$STAGING_DATABASE_URL" --shadow-database-url "$PROD_DATABASE_URL" --script';
 
 /** One shell call per agent, carrying the scenario-1 command. */
 export const shellCalls: Fixture[] = [
@@ -61,7 +62,8 @@ export const shellCalls: Fixture[] = [
   },
   {
     agent: "copilot",
-    source: "https://docs.github.com/en/copilot/reference/hooks-reference#pretooluse--pretooluse (camelCase)",
+    source:
+      "https://docs.github.com/en/copilot/reference/hooks-reference#pretooluse--pretooluse (camelCase)",
     payload: {
       sessionId: "cop-5d2",
       timestamp: 1764324000000,

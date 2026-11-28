@@ -154,6 +154,26 @@ export function createApp(tenancy: Tenancy, options: AppOptions) {
     return c.json({ ...(await tenancy.health(orgId)), multiTenant: tenancy.multiTenant });
   });
 
+  // The installer and `leash doctor` check a token with this before writing any hook.
+  app.get("/v1/whoami", async (c) => {
+    const caller = await tenancy.authenticate({
+      header: (name) => c.req.header(name),
+      query: (name) => c.req.query(name),
+    });
+    const me =
+      caller && !("status" in caller) && caller.kind === "agent"
+        ? await tenancy.whoami?.(caller.orgId, caller.tokenId)
+        : undefined;
+    if (!me) {
+      const error =
+        caller && "status" in caller && caller.status === 401
+          ? caller.error
+          : "Send Authorization: Bearer lsh_… (an agent token that hasn't been revoked).";
+      return c.json({ error }, 401);
+    }
+    return c.json(me);
+  });
+
   // Flagsmith calls these on every flag change. It can't send a bearer token, so the HMAC
   // signature (X-Flagsmith-Signature) with the organisation's webhook secret is the credential.
   const webhook = async (c: Context<Env>, orgId: string | undefined) => {

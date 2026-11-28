@@ -52,6 +52,48 @@ function as(caller: Caller) {
   return { ...ctx, app, post };
 }
 
+describe("GET /v1/whoami", () => {
+  const me = {
+    organization: { id: org, name: "Flowtest Co", slug: "flowtest-co" },
+    token: { name: "laptop", prefix: "lsh_abcdef" },
+  };
+  const app = (auth: Tenancy["authenticate"]) => {
+    const ctx = setup();
+    return createApp(
+      {
+        multiTenant: true,
+        authenticate: auth,
+        service: async () => ctx.service,
+        webhook: async () => undefined,
+        health: async () => ({ ok: true, flagsmith: true }),
+        whoami: async (orgId, tokenId) => (orgId === org && tokenId === "tok_1" ? me : undefined),
+      },
+      { consoleOrigins: [] },
+    );
+  };
+
+  test("an agent token gets its organisation and token name", async () => {
+    const res = await app(async () => agentCaller).request("/v1/whoami");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(me);
+  });
+
+  test("401 for an unknown, revoked or non-agent credential", async () => {
+    const unknown = await app(async () => ({
+      status: 401,
+      error: "That agent token is unknown or revoked.",
+    })).request("/v1/whoami");
+    expect(unknown.status).toBe(401);
+    expect(await unknown.json()).toEqual({ error: "That agent token is unknown or revoked." });
+    const revoked = await app(async () => ({ ...agentCaller, tokenId: "tok_gone" })).request(
+      "/v1/whoami",
+    );
+    expect(revoked.status).toBe(401);
+    expect((await app(async () => user("owner")).request("/v1/whoami")).status).toBe(401);
+    expect((await app(async () => null).request("/v1/whoami")).status).toBe(401);
+  });
+});
+
 describe("HTTP enforcement", () => {
   test("agents are refused on human writes; a member is read-only", async () => {
     const asAgent = as(agentCaller);

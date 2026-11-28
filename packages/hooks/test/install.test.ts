@@ -13,8 +13,13 @@ import {
   installCodex,
   installCopilot,
   installCursor,
+  installedCommand,
+  installers,
   installGemini,
   installOpenCode,
+  launcher,
+  uninstall,
+  userConfigPath,
 } from "../src/install";
 
 let dir: string;
@@ -165,7 +170,15 @@ describe("install codex, gemini, copilot, cursor (project config only)", () => {
     const r = installCopilot(options());
     expect(readJson(".github", "hooks", "leash.json")).toEqual({
       version: 1,
-      hooks: { preToolUse: [{ type: "command", bash: `'/opt/bun dir/bin/bun' ${CLI_PATH} hook copilot`, timeoutSec: 150 }] },
+      hooks: {
+        preToolUse: [
+          {
+            type: "command",
+            bash: `'/opt/bun dir/bin/bun' ${CLI_PATH} hook copilot`,
+            timeoutSec: 150,
+          },
+        ],
+      },
     });
     expect(r.notes.join(" ")).toContain("checks each call twice");
     expect(installCopilot(options()).changed).toBe(false);
@@ -175,13 +188,22 @@ describe("install codex, gemini, copilot, cursor (project config only)", () => {
     mkdirSync(join(dir, ".cursor"), { recursive: true });
     writeFileSync(
       join(dir, ".cursor", "hooks.json"),
-      JSON.stringify({ version: 1, hooks: { afterFileEdit: [{ command: ".cursor/hooks/format.sh" }] } }),
+      JSON.stringify({
+        version: 1,
+        hooks: { afterFileEdit: [{ command: ".cursor/hooks/format.sh" }] },
+      }),
     );
     installCursor(options());
     const h = readJson(".cursor", "hooks.json").hooks;
     expect(h.afterFileEdit).toEqual([{ command: ".cursor/hooks/format.sh" }]);
     for (const event of ["beforeShellExecution", "beforeMCPExecution", "beforeReadFile"]) {
-      expect(h[event]).toEqual([{ command: `'/opt/bun dir/bin/bun' ${CLI_PATH} hook cursor`, timeout: 150, failClosed: true }]);
+      expect(h[event]).toEqual([
+        {
+          command: `'/opt/bun dir/bin/bun' ${CLI_PATH} hook cursor`,
+          timeout: 150,
+          failClosed: true,
+        },
+      ]);
     }
     expect(h.preToolUse[0]).toMatchObject({ matcher: "Write|Delete", failClosed: true });
     expect(installCursor(options()).changed).toBe(false);
@@ -202,5 +224,159 @@ describe("detect", () => {
       { agent: "cursor", leash: false },
       { agent: "gemini", leash: false },
     ]);
+  });
+});
+
+describe("compiled binary (~/.leash/bin/leash)", () => {
+  const BIN = "/Users/x/.leash/bin/leash";
+  const compiled = () => ({ projectDir: dir, ...launcher(BIN, true), timeoutSeconds: 150 });
+  const readJson = (...parts: string[]) => JSON.parse(readFileSync(join(dir, ...parts), "utf8"));
+
+  test("launcher: the binary alone when compiled, bun + cli.ts from source", () => {
+    expect(launcher(BIN, true)).toEqual({ bunPath: BIN, cliPath: null });
+    expect(launcher("/usr/bin/bun", false)).toEqual({ bunPath: "/usr/bin/bun", cliPath: CLI_PATH });
+    expect(hookCommand("claude-code", BIN, null)).toBe(`${BIN} hook claude-code`);
+    expect(hookCommand("codex", "/a b/leash", null)).toBe(`'/a b/leash' hook codex`);
+  });
+
+  test("every agent's hook runs the absolute binary path, with no bun or cli.ts", () => {
+    installClaudeCode(compiled());
+    installCodex(compiled());
+    installGemini(compiled());
+    installCopilot(compiled());
+    installCursor(compiled());
+    installOpenCode(compiled());
+    expect(readJson(".claude", "settings.json").hooks.PreToolUse[0].hooks[0].command).toBe(
+      `${BIN} hook claude-code`,
+    );
+    expect(readJson(".codex", "hooks.json").hooks.PreToolUse[0].hooks[0].command).toBe(
+      `${BIN} hook codex`,
+    );
+    expect(readJson(".gemini", "settings.json").hooks.BeforeTool[0].hooks[0].command).toBe(
+      `${BIN} hook gemini`,
+    );
+    expect(readJson(".github", "hooks", "leash.json").hooks.preToolUse[0].bash).toBe(
+      `${BIN} hook copilot`,
+    );
+    expect(readJson(".cursor", "hooks.json").hooks.beforeShellExecution[0].command).toBe(
+      `${BIN} hook cursor`,
+    );
+    const plugin = readFileSync(join(dir, ".opencode", "plugins", "leash.ts"), "utf8");
+    expect(plugin).toContain(
+      `const INSTALLED_COMMAND: string[] | null = ${JSON.stringify([BIN])};`,
+    );
+    expect(installedCommand("opencode", join(dir, ".opencode", "plugins", "leash.ts"))).toBe(
+      `${BIN} hook opencode`,
+    );
+  });
+
+  test("switching from a source install to the binary replaces the entry instead of adding one", () => {
+    installClaudeCode({ projectDir: dir, bunPath: BUN, timeoutSeconds: 150 });
+    expect(installClaudeCode(compiled()).changed).toBe(true);
+    const groups = readJson(".claude", "settings.json").hooks.PreToolUse;
+    expect(groups).toHaveLength(1);
+    expect(groups[0].hooks).toEqual([
+      expect.objectContaining({ command: `${BIN} hook claude-code` }),
+    ]);
+    expect(installClaudeCode(compiled()).changed).toBe(false);
+  });
+
+  test("--global writes each agent's user-level config", () => {
+    const home = join(dir, "home");
+    const env = { CODEX_HOME: join(dir, "codex-home") };
+    for (const agent of Object.keys(installers) as (keyof typeof installers)[]) {
+      const r = installers[agent]({ ...compiled(), home, env });
+      expect(r.path).toBe(userConfigPath(agent, home, env));
+      expect(installedCommand(agent, r.path)).toBe(`${BIN} hook ${agent}`);
+    }
+    expect(userConfigPath("claude-code", home)).toBe(join(home, ".claude", "settings.json"));
+    expect(userConfigPath("codex", home, {})).toBe(join(home, ".codex", "hooks.json"));
+    expect(userConfigPath("codex", home, env)).toBe(join(dir, "codex-home", "hooks.json"));
+    expect(userConfigPath("copilot", home, {})).toBe(join(home, ".copilot", "hooks", "leash.json"));
+    expect(userConfigPath("cursor", home)).toBe(join(home, ".cursor", "hooks.json"));
+    expect(userConfigPath("gemini", home)).toBe(join(home, ".gemini", "settings.json"));
+    expect(userConfigPath("opencode", home, {})).toBe(
+      join(home, ".config", "opencode", "plugins", "leash.ts"),
+    );
+    // Nothing was written into the project.
+    expect(existsSync(join(dir, ".claude"))).toBe(false);
+  });
+});
+
+describe("uninstall", () => {
+  const options = () => ({ projectDir: dir, bunPath: BUN, timeoutSeconds: 150 });
+
+  test("claude-code: removes only Leash's handler and keeps the rest; a second run changes nothing", () => {
+    mkdirSync(join(dir, ".claude"), { recursive: true });
+    const lint = { matcher: "Edit|Write", hooks: [{ type: "command", command: "./lint.sh" }] };
+    const stop = [{ hooks: [{ type: "command", command: "say done" }] }];
+    writeFileSync(
+      settingsPath(),
+      JSON.stringify({
+        permissions: { allow: ["Bash(bun test)"] },
+        hooks: { PreToolUse: [lint], Stop: stop },
+      }),
+    );
+    install();
+    // A group that mixes a user's handler with Leash's keeps the user's handler.
+    const mixed = read();
+    mixed.hooks.PreToolUse[1].hooks.push({ type: "command", command: "./audit.sh" });
+    writeFileSync(settingsPath(), JSON.stringify(mixed));
+
+    const r = uninstall("claude-code", settingsPath());
+    expect(r.changed).toBe(true);
+    expect(read()).toEqual({
+      permissions: { allow: ["Bash(bun test)"] },
+      hooks: {
+        PreToolUse: [
+          lint,
+          { matcher: CLAUDE_CODE_MATCHER, hooks: [{ type: "command", command: "./audit.sh" }] },
+        ],
+        Stop: stop,
+      },
+    });
+    expect(uninstall("claude-code", settingsPath()).changed).toBe(false);
+  });
+
+  test("an install-then-uninstall leaves an empty settings object, not an empty hooks shell", () => {
+    install();
+    uninstall("claude-code", settingsPath());
+    expect(read()).toEqual({});
+    expect(installedCommand("claude-code", settingsPath())).toBeUndefined();
+  });
+
+  test("cursor: flat events lose Leash's entries, the user's hooks stay", () => {
+    mkdirSync(join(dir, ".cursor"), { recursive: true });
+    const format = { command: ".cursor/hooks/format.sh" };
+    writeFileSync(
+      join(dir, ".cursor", "hooks.json"),
+      JSON.stringify({ version: 1, hooks: { afterFileEdit: [format] } }),
+    );
+    installCursor(options());
+    uninstall("cursor", join(dir, ".cursor", "hooks.json"));
+    expect(JSON.parse(readFileSync(join(dir, ".cursor", "hooks.json"), "utf8"))).toEqual({
+      version: 1,
+      hooks: { afterFileEdit: [format] },
+    });
+  });
+
+  test("files that are Leash's alone are deleted: Copilot's leash.json and the OpenCode plugin", () => {
+    installCopilot(options());
+    installOpenCode(options());
+    const copilot = join(dir, ".github", "hooks", "leash.json");
+    const plugin = join(dir, ".opencode", "plugins", "leash.ts");
+    expect(uninstall("copilot", copilot).changed).toBe(true);
+    expect(uninstall("opencode", plugin).changed).toBe(true);
+    expect(existsSync(copilot)).toBe(false);
+    expect(existsSync(plugin)).toBe(false);
+  });
+
+  test("leaves files without a Leash hook alone, including a plugin someone else wrote", () => {
+    const plugin = join(dir, ".opencode", "plugins", "leash.ts");
+    mkdirSync(join(dir, ".opencode", "plugins"), { recursive: true });
+    writeFileSync(plugin, "export default {}; // my own plugin called leash\n");
+    expect(uninstall("opencode", plugin).changed).toBe(false);
+    expect(existsSync(plugin)).toBe(true);
+    expect(uninstall("codex", join(dir, ".codex", "hooks.json")).changed).toBe(false);
   });
 });

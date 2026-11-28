@@ -212,7 +212,11 @@ export function fromOpenCode(
   };
 }
 
-const done = (action: ActionInput | null, cwd: string, sessionId?: string): NormalisedCall | null =>
+const done = (
+  action: ActionInput | null,
+  cwd: string,
+  sessionId?: string,
+): NormalisedCall | null =>
   action ? { action: compact(action), cwd, ...(sessionId ? { sessionId } : {}) } : null;
 
 /** A JSON value that may arrive as a JSON string (Cursor MCP params, Copilot toolArgs). */
@@ -252,7 +256,10 @@ function commandText(value: unknown): string | undefined {
   return str(shell ? argv.slice(2).join(" ") : argv.join(" "));
 }
 
-export function fromCodex(payload: CodexPayload, fallbackCwd = process.cwd()): NormalisedCall | null {
+export function fromCodex(
+  payload: CodexPayload,
+  fallbackCwd = process.cwd(),
+): NormalisedCall | null {
   const cwd = payload.cwd ?? fallbackCwd;
   const input = payload.tool_input;
   const toolName = payload.tool_name;
@@ -287,7 +294,10 @@ const firstString = (value: unknown) =>
   Array.isArray(value) ? value.find((v): v is string => typeof v === "string") : str(value);
 
 /** Tool argument keys from https://geminicli.com/docs/reference/tools#tool-argument-keys. */
-export function fromGemini(payload: GeminiPayload, fallbackCwd = process.cwd()): NormalisedCall | null {
+export function fromGemini(
+  payload: GeminiPayload,
+  fallbackCwd = process.cwd(),
+): NormalisedCall | null {
   const root = payload.cwd ?? fallbackCwd;
   const input = payload.tool_input;
   const toolName = payload.tool_name;
@@ -361,7 +371,10 @@ const COPILOT_UNGOVERNED = new Set([
   "WebSearch",
 ]);
 
-export function fromCopilot(payload: CopilotPayload, fallbackCwd = process.cwd()): NormalisedCall | null {
+export function fromCopilot(
+  payload: CopilotPayload,
+  fallbackCwd = process.cwd(),
+): NormalisedCall | null {
   const toolName = payload.toolName ?? payload.tool_name ?? "";
   const input = payload.toolArgs ?? payload.tool_input ?? {};
   const sessionId = payload.sessionId ?? payload.session_id;
@@ -433,14 +446,23 @@ export const CursorPayloadSchema = z
   .loose();
 export type CursorPayload = z.infer<typeof CursorPayloadSchema>;
 
-export function fromCursor(payload: CursorPayload, fallbackCwd = process.cwd()): NormalisedCall | null {
+export function fromCursor(
+  payload: CursorPayload,
+  fallbackCwd = process.cwd(),
+): NormalisedCall | null {
   const cwd = payload.cwd ?? payload.workspace_roots?.[0] ?? fallbackCwd;
   const input = payload.tool_input ?? {};
   let action: ActionInput | null = null;
   switch (payload.hook_event_name) {
     case "beforeShellExecution":
       if (payload.command) {
-        action = { kind: "shell", toolName: "Shell", command: payload.command, cwd, input: { command: payload.command } };
+        action = {
+          kind: "shell",
+          toolName: "Shell",
+          command: payload.command,
+          cwd,
+          input: { command: payload.command },
+        };
       }
       break;
     case "beforeMCPExecution": {
@@ -450,14 +472,27 @@ export function fromCursor(payload: CursorPayload, fallbackCwd = process.cwd()):
     }
     case "beforeReadFile":
       // The payload carries the file's contents: never forward them to the gateway.
-      action = { kind: "file_read", toolName: "Read", path: payload.file_path, cwd, input: { file_path: payload.file_path } };
+      action = {
+        kind: "file_read",
+        toolName: "Read",
+        path: payload.file_path,
+        cwd,
+        input: { file_path: payload.file_path },
+      };
       break;
     case "preToolUse": {
       const toolName = payload.tool_name ?? "";
       const path = absolute(cwd, str(input.file_path) ?? str(input.path) ?? str(input.target_file));
-      if (toolName === "Write" || toolName === "Delete") action = { kind: "file_write", toolName, path, cwd, input };
+      if (toolName === "Write" || toolName === "Delete")
+        action = { kind: "file_write", toolName, path, cwd, input };
       else if (toolName === "Shell" && str(input.command)) {
-        action = { kind: "shell", toolName, command: str(input.command), cwd: str(input.working_directory) ?? cwd, input };
+        action = {
+          kind: "shell",
+          toolName,
+          command: str(input.command),
+          cwd: str(input.working_directory) ?? cwd,
+          input,
+        };
       }
       break;
     }

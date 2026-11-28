@@ -26,7 +26,7 @@ import {
   TableRow,
 } from "@leash/ui";
 import { KeyRound, TriangleAlert } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 
 export interface TokenRow {
@@ -131,30 +131,44 @@ const agents = [
   {
     id: "claude-code",
     label: "Claude Code",
-    note: "Adds a PreToolUse hook to Claude Code's settings.",
+    note: "Adds a PreToolUse hook to ~/.claude/settings.json.",
   },
-  { id: "cursor", label: "Cursor", note: "Run it once on each machine that uses Cursor's agent." },
+  { id: "cursor", label: "Cursor", note: "Adds Leash's hooks to ~/.cursor/hooks.json." },
   {
     id: "codex",
     label: "Codex",
-    note: "Run it once on each machine or CI runner that uses Codex.",
+    note: "Adds a hook to ~/.codex/hooks.json; trust it once with /hooks in Codex.",
   },
-  { id: "gemini", label: "Gemini CLI", note: "Run it once on each machine that uses Gemini CLI." },
+  { id: "gemini", label: "Gemini CLI", note: "Adds a BeforeTool hook to ~/.gemini/settings.json." },
   {
     id: "copilot",
     label: "Copilot CLI",
-    note: "Run it once on each machine that uses GitHub Copilot CLI.",
+    note: "Adds ~/.copilot/hooks/leash.json.",
   },
-  { id: "opencode", label: "OpenCode", note: "Installs the Leash plugin for OpenCode." },
+  {
+    id: "opencode",
+    label: "OpenCode",
+    note: "Installs the Leash plugin in ~/.config/opencode/plugins.",
+  },
 ] as const;
 
 type AgentId = (typeof agents)[number]["id"];
 
-/** Per-agent one-liners, with the real token filled in when there is one. */
+const noSubscription = () => () => {};
+
+/**
+ * Per-agent one-liners for this console's /install.sh, with the real token filled in when there
+ * is one. The installer downloads ~/.leash/bin/leash and hooks the chosen agent.
+ */
 export function InstallSnippets({ token }: { token?: string }) {
   const [tool, setTool] = useState<AgentId>("claude-code");
   const current = agents.find((a) => a.id === tool) ?? agents[0];
   const value = token ?? "lsh_…";
+  const appUrl = useSyncExternalStore(
+    noSubscription,
+    () => window.location.origin,
+    () => "",
+  );
   return (
     <div className="flex flex-col gap-3">
       <SegmentedControl<AgentId>
@@ -165,15 +179,17 @@ export function InstallSnippets({ token }: { token?: string }) {
         options={agents.map((a) => ({ value: a.id, label: a.label }))}
       />
       <CodeBlock
-        code={`bunx leash install ${current.id} --token ${value}`}
+        code={`curl -fsSL ${appUrl}/install.sh | sh -s -- --token ${value} --agent ${current.id}`}
         highlights={token ? [] : ["lsh_…"]}
         tone="amber"
-        caption={`${current.label} · run on each machine`}
+        caption="macOS or Linux · installs ~/.leash/bin/leash"
       />
       <p className="text-12 text-gray-800">
-        {current.note} The same token works for every agent on the machine; agents show up as{" "}
-        <code className="text-gray-900">tool@host</code> in Live. Tokens can ask but never approve:
-        approvals need a person.
+        {current.note} Run it once on each machine;{" "}
+        <code className="text-gray-900">--agent all</code> hooks every agent. The same token works
+        for every agent there, and they show up as <code className="text-gray-900">tool@host</code>{" "}
+        in Live. Tokens can ask but never approve: approvals need a person. Undo with{" "}
+        <code className="text-gray-900">~/.leash/bin/leash uninstall</code>.
       </p>
     </div>
   );

@@ -6,14 +6,16 @@
  * - V1 (OpenCode 1.18.29+): `server()` returns the `tool.execute.before` hook.
  * - V2: `setup(ctx)` registers `ctx.tool.hook("execute.before", …)`.
  *
- * Install with `leash install opencode --project <dir>`, which copies this file to
- * `<dir>/.opencode/plugins/leash.ts` and bakes in the absolute path of the CLI.
+ * Install with `leash install opencode --project <dir>` (or `--global`), which copies this file to
+ * `<dir>/.opencode/plugins/leash.ts` (or `~/.config/opencode/plugins/leash.ts`) and bakes in the
+ * absolute path of the CLI.
  * Self-contained on purpose: no imports beyond Node built-ins, so it loads from any project.
  */
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-// `leash install opencode` replaces null with ["<bun>", "<leash>/packages/hooks/src/cli.ts"].
+// `leash install opencode` replaces null with ["<home>/.leash/bin/leash"] (the installed binary)
+// or, from source, ["<bun>", "<leash>/packages/hooks/src/cli.ts"].
 const INSTALLED_COMMAND: string[] | null = null; // leash:installed-command
 
 interface LeashVerdict {

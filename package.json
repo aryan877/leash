@@ -15,6 +15,7 @@
     "check": "biome check .",
     "format": "biome format --write .",
     "bootstrap": "bun scripts/bootstrap.ts",
+    "build:cli": "bun scripts/build-cli.ts",
     "demo:up": "docker compose -p leash-demo -f demo/compose.yml up -d",
     "demo:down": "docker compose -p leash-demo -f demo/compose.yml down",
     "leash": "bun packages/hooks/src/cli.ts",
