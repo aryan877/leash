@@ -13,6 +13,9 @@ export const AgentRefSchema = z.object({
   owner: z.string().optional(),
   repo: z.string().optional(),
   sessionId: z.string().optional(),
+  /** Short machine name and git branch, sent by the hook for the session view. */
+  host: z.string().optional(),
+  branch: z.string().optional(),
 });
 export type AgentRef = z.infer<typeof AgentRefSchema>;
 
@@ -223,3 +226,115 @@ export const AutonomyExperimentSchema = z.object({
   flagsmithUrl: z.string().optional(),
 });
 export type AutonomyExperiment = z.infer<typeof AutonomyExperimentSchema>;
+
+/**
+ * Non-blocking activity the hook reports in the background (never delays the agent): ordinary actions
+ * that were allowed locally, the user's prompt (UserPromptSubmit, opt-in) and session start/end.
+ */
+export const ActivityItemSchema = z.object({
+  kind: z.enum(["action", "prompt", "session_start", "session_end"]),
+  at: z.string(),
+  action: ActionInputSchema.optional(),
+  /** Prompt text for kind "prompt" (truncated to 2,000 chars by the hook). */
+  prompt: z.string().optional(),
+  /** Local decision latency for kind "action". */
+  latencyMs: z.number().optional(),
+});
+export type ActivityItem = z.infer<typeof ActivityItemSchema>;
+
+export const ActivityRequestSchema = z.object({
+  agent: AgentRefSchema,
+  items: z.array(ActivityItemSchema).min(1).max(200),
+});
+export type ActivityRequest = z.infer<typeof ActivityRequestSchema>;
+
+export const SessionStatusSchema = z.enum(["waiting", "running", "quiet", "stopped"]);
+export type SessionStatus = z.infer<typeof SessionStatusSchema>;
+
+/** One agent session (agent.id + sessionId) as the sidebar shows it. `key` = `${agent.id}#${sessionId}`. */
+export const SessionSummarySchema = z.object({
+  key: z.string(),
+  agent: AgentRefSchema,
+  status: SessionStatusSchema,
+  startedAt: z.string(),
+  lastActivityAt: z.string(),
+  /** One-line latest action, e.g. "git push --force origin main". */
+  lastAction: z.string().optional(),
+  counts: z.object({
+    actions: z.number(),
+    risky: z.number(),
+    blocked: z.number(),
+    waiting: z.number(),
+  }),
+  /** Pending approvals in this session, oldest first, with their timeout. */
+  pending: z.array(
+    z.object({ approvalId: z.string(), capability: CapabilityIdSchema, expiresAt: z.string() }),
+  ),
+});
+export type SessionSummary = z.infer<typeof SessionSummarySchema>;
+
+/** A row in the session timeline. */
+export const TimelineItemSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("prompt"), id: z.string(), at: z.string(), prompt: z.string() }),
+  z.object({
+    type: z.literal("action"),
+    id: z.string(),
+    at: z.string(),
+    action: ActionInputSchema,
+    latencyMs: z.number().optional(),
+  }),
+  z.object({
+    type: z.literal("decision"),
+    id: z.string(),
+    at: z.string(),
+    decision: DecisionSchema,
+  }),
+  z.object({
+    type: z.literal("approval"),
+    id: z.string(),
+    at: z.string(),
+    approval: ApprovalSchema,
+    actorUserId: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal("grant"),
+    id: z.string(),
+    at: z.string(),
+    grant: GrantSchema,
+    actorUserId: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal("stop"),
+    id: z.string(),
+    at: z.string(),
+    on: z.boolean(),
+    scope: z.enum(["agent", "all"]),
+    actorUserId: z.string().optional(),
+    reason: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal("session"),
+    id: z.string(),
+    at: z.string(),
+    phase: z.enum(["start", "end"]),
+  }),
+]);
+export type TimelineItem = z.infer<typeof TimelineItemSchema>;
+
+/** Inspector view of one agent: identity, traits and every power with Flagsmith's reason. */
+export const AgentDetailSchema = z.object({
+  agent: AgentRefSchema,
+  traits: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
+  tokenName: z.string().optional(),
+  stopped: z.boolean(),
+  powers: z.array(
+    z.object({
+      capability: CapabilityIdSchema,
+      state: z.enum(["allowed", "ask", "denied", "granted", "stopped"]),
+      reason: z.string().optional(),
+      grant: GrantSchema.optional(),
+    }),
+  ),
+  flagsmithIdentityUrl: z.string().optional(),
+});
+export type AgentDetail = z.infer<typeof AgentDetailSchema>;
