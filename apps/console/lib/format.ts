@@ -3,9 +3,11 @@ import {
   type AgentTool,
   type CapabilityId,
   capabilities,
+  type Decision,
   type DecisionOutcome,
   type Finding,
   type Grant,
+  KILL_SWITCH_FLAG,
 } from "@leash/core";
 import type { Status } from "@leash/ui";
 
@@ -113,3 +115,63 @@ export const isToday = (iso: string, now = new Date()) => {
     d.getDate() === now.getDate()
   );
 };
+
+/**
+ * Flagsmith's evaluation reason in plain words, e.g. "TARGETING_MATCH; segment=trusted-agents"
+ * becomes "segment trusted-agents matched". Unknown reasons are shown as they come.
+ */
+export function flagsmithReasonText(
+  d: Pick<Decision, "flagsmithReason" | "grantId" | "killSwitch" | "outcome" | "experiment">,
+): string | null {
+  const raw = d.flagsmithReason?.trim();
+  if (!raw) return null;
+  const upper = raw.toUpperCase();
+  if (upper.includes("IDENTITY_OVERRIDE") || upper.includes("IDENTITY OVERRIDE")) {
+    return d.grantId ? "identity override (grant)" : "identity override";
+  }
+  const segment = raw.match(/segment\s*[=:]\s*([^;,]+)/i)?.[1]?.trim();
+  if (segment || upper.includes("TARGETING_MATCH")) {
+    return segment ? `segment ${segment} matched` : "segment matched";
+  }
+  if (upper.includes("SPLIT") || d.experiment) {
+    return d.experiment ? "experiment split" : "percentage split";
+  }
+  if (upper.includes("DEFAULT")) {
+    if (d.killSwitch) return "kill switch on";
+    return d.outcome === "allow" ? "on by default" : "default off";
+  }
+  return raw;
+}
+
+const flagWord = (enabled: boolean | undefined) =>
+  enabled === undefined ? "changed" : enabled ? "turned on" : "turned off";
+
+/** "Kill switch turned ON in Flagsmith by aryan@acme.dev" */
+export function flagsmithChangeText(change: {
+  feature: string;
+  enabled?: boolean;
+  identity?: string;
+  changedBy?: string;
+}) {
+  const by = change.changedBy ? ` by ${change.changedBy}` : "";
+  if (change.feature === KILL_SWITCH_FLAG) {
+    const state = change.enabled === undefined ? "changed" : change.enabled ? "ON" : "off";
+    return `Kill switch turned ${state} in Flagsmith${by}`;
+  }
+  const scope = change.identity
+    ? ` for ${change.identity}`
+    : change.enabled === undefined
+      ? ""
+      : " for every agent";
+  return `${change.feature} ${flagWord(change.enabled)}${scope} in Flagsmith${by}`;
+}
+
+/** "Leash marked cap_prod_db_write unhealthy in Flagsmith: 3 critical attempts by codex@ci in 5 min" */
+export function healthText(health: {
+  feature: string;
+  status: "healthy" | "unhealthy";
+  reason: string;
+}) {
+  const reason = health.reason.trim().replace(/\.$/, "");
+  return `Leash marked ${health.feature} ${health.status} in Flagsmith${reason ? `: ${reason}` : ""}`;
+}

@@ -1,6 +1,6 @@
 "use client";
 
-import type { Decision, LeashEvent } from "@leash/core";
+import type { Decision } from "@leash/core";
 import {
   Card,
   cn,
@@ -25,9 +25,21 @@ import { useLeash } from "@/lib/store";
 import { AgentLabel } from "./agent";
 import { CapabilityChips } from "./capability";
 import { DecisionSheet, outcomeTone } from "./decision-sheet";
+import {
+  ExperimentChip,
+  FlagsmithReasonChip,
+  isSystemEvent,
+  type SystemEvent,
+  systemToneClass,
+  systemView,
+} from "./flagsmith";
 import { Page, PageHeader } from "./page";
 
-type Filter = "all" | "deny" | "ask" | "allow";
+type Filter = "all" | "deny" | "ask" | "allow" | "flagsmith";
+
+type DecisionItem = Decision & { kind: "decision"; eventId: string };
+type SystemItem = { kind: "system"; eventId: string; at: string; event: SystemEvent };
+type FeedItem = DecisionItem | SystemItem;
 
 const ACTIVE_MS = 15 * 60_000;
 
@@ -128,8 +140,12 @@ function DecisionRow({
               className="min-w-0 truncate font-mono text-12 text-gray-1000"
             />
           </span>
-          {d.findings.length > 0 || d.outcome !== "allow" ? (
-            <span className="mt-1 block truncate text-13 text-gray-900">{d.reason}</span>
+          {d.findings.length > 0 || d.outcome !== "allow" || d.experiment ? (
+            <span className="mt-1 flex min-w-0 items-center gap-1.5">
+              {d.experiment ? <ExperimentChip experiment={d.experiment} /> : null}
+              <FlagsmithReasonChip decision={d} className="max-w-[55%]" />
+              <span className="min-w-0 truncate text-13 text-gray-900">{d.reason}</span>
+            </span>
           ) : null}
         </span>
         <span
@@ -148,27 +164,75 @@ function DecisionRow({
   );
 }
 
+/** A change made in Flagsmith (webhook) or a Feature Health report, inline with decisions. */
+function SystemRow({ item, fresh }: { item: SystemItem; fresh: boolean }) {
+  const view = systemView(item.event);
+  const Icon = view.icon;
+  return (
+    <li className={cn("border-gray-alpha-200 border-b last:border-0", fresh && "animate-row-in")}>
+      <div className={cn(columns, "items-center bg-gray-alpha-100 px-4 py-3")}>
+        <span className="order-2 self-center text-12 text-gray-800 md:order-none">
+          <span className="tabular block font-mono text-gray-1000 max-md:hidden">
+            {formatClock(item.at)}
+          </span>
+          <RelativeTime date={item.at} />
+        </span>
+        <span className="order-1 flex min-w-0 items-center gap-2.5 md:order-none md:col-span-3">
+          <span
+            className={cn(
+              "inline-flex size-6 shrink-0 items-center justify-center rounded-md",
+              systemToneClass[view.tone],
+            )}
+          >
+            <Icon className="size-3.5" aria-hidden />
+          </span>
+          <span className="min-w-0 text-13 text-gray-1000">{view.text}</span>
+        </span>
+        <span
+          className={cn(
+            "order-3 inline-flex h-6 items-center justify-self-end rounded-full px-2 font-medium text-12 md:order-none",
+            systemToneClass[view.tone],
+          )}
+        >
+          {view.tag}
+        </span>
+      </div>
+    </li>
+  );
+}
+
 export function LivePage() {
   const { events, fresh, ready } = useLeash();
   const [filter, setFilter] = useState<Filter>("all");
   const [riskyOnly, setRiskyOnly] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
 
-  const decisions = useMemo(
+  const items = useMemo(
     () =>
-      events
-        .filter((e): e is Extract<LeashEvent, { type: "decision" }> => e.type === "decision")
-        .map((e) => ({ ...e.decision, eventId: e.id })),
+      events.flatMap((e): FeedItem[] => {
+        if (e.type === "decision") return [{ ...e.decision, kind: "decision", eventId: e.id }];
+        if (isSystemEvent(e)) return [{ kind: "system", eventId: e.id, at: e.at, event: e }];
+        return [];
+      }),
     [events],
   );
-  const counts = useMemo(() => {
-    const c = { all: decisions.length, deny: 0, ask: 0, allow: 0 };
-    for (const d of decisions) c[d.outcome]++;
-    return c;
-  }, [decisions]);
-  const shown = decisions.filter(
-    (d) => (filter === "all" || d.outcome === filter) && (!riskyOnly || d.findings.length > 0),
+  const decisions = useMemo(
+    () => items.filter((i): i is DecisionItem => i.kind === "decision"),
+    [items],
   );
+  const counts = useMemo(() => {
+    const c = { all: items.length, deny: 0, ask: 0, allow: 0, flagsmith: 0 };
+    for (const i of items) {
+      if (i.kind === "decision") c[i.outcome]++;
+      else c.flagsmith++;
+    }
+    return c;
+  }, [items]);
+  const shown = items.filter((i) => {
+    if (i.kind === "system") return filter === "all" || filter === "flagsmith";
+    if (riskyOnly && i.findings.length === 0) return false;
+    return filter === "all" || i.outcome === filter;
+  });
   const open = decisions.find((d) => d.eventId === openId) ?? null;
 
   return (
@@ -183,6 +247,7 @@ export function LivePage() {
 
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <SegmentedControl<Filter>
+          className="max-w-full overflow-x-auto [scrollbar-width:none]"
           label="Filter by outcome"
           value={filter}
           onValueChange={setFilter}
@@ -191,6 +256,7 @@ export function LivePage() {
             { value: "deny", label: "Blocked", count: counts.deny },
             { value: "ask", label: "Asked", count: counts.ask },
             { value: "allow", label: "Allowed", count: counts.allow },
+            { value: "flagsmith", label: "Flagsmith", count: counts.flagsmith },
           ]}
         />
         <span className="flex items-center gap-2">
@@ -223,9 +289,9 @@ export function LivePage() {
         ) : shown.length === 0 ? (
           <EmptyState
             icon={<Radio />}
-            title={decisions.length ? "Nothing matches this filter" : "No agent activity yet"}
+            title={items.length ? "Nothing matches this filter" : "No agent activity yet"}
             description={
-              decisions.length ? (
+              items.length ? (
                 "Try another outcome, or turn off “Only risky actions”."
               ) : (
                 <>
@@ -238,14 +304,18 @@ export function LivePage() {
           />
         ) : (
           <ul>
-            {shown.map((d) => (
-              <DecisionRow
-                key={d.eventId}
-                decision={d}
-                fresh={fresh.has(d.eventId)}
-                onOpen={() => setOpenId(d.eventId)}
-              />
-            ))}
+            {shown.map((i) =>
+              i.kind === "system" ? (
+                <SystemRow key={i.eventId} item={i} fresh={fresh.has(i.eventId)} />
+              ) : (
+                <DecisionRow
+                  key={i.eventId}
+                  decision={i}
+                  fresh={fresh.has(i.eventId)}
+                  onOpen={() => setOpenId(i.eventId)}
+                />
+              ),
+            )}
           </ul>
         )}
       </Card>

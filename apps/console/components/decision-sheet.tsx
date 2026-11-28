@@ -8,12 +8,14 @@ import {
   Eyebrow,
   formatClock,
   type HighlightTone,
+  Person,
   RelativeTime,
   StatusPill,
 } from "@leash/ui";
 import { ArrowUpRight, Power } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { useActors } from "@/lib/actors";
 import {
   capabilityLabels,
   describeAction,
@@ -21,8 +23,11 @@ import {
   outcomeStatus,
   toolLabels,
 } from "@/lib/format";
+import { usePlatform } from "@/lib/platform";
+import { useLeash } from "@/lib/store";
 import { AgentLabel } from "./agent";
 import { CapabilityChip, SeverityBadge } from "./capability";
+import { ExperimentChip, FlagsmithReasonChip } from "./flagsmith";
 
 export const outcomeTone: Record<Decision["outcome"], HighlightTone> = {
   allow: "green",
@@ -56,6 +61,11 @@ export function DecisionSheet({
   onClose: () => void;
 }) {
   const d = decision;
+  const { href } = usePlatform();
+  const { approvals } = useLeash();
+  const actors = useActors();
+  const approval = d?.approvalId ? approvals.find((a) => a.id === d.approvalId) : undefined;
+  const answeredBy = approval ? actors.approval(approval) : null;
   return (
     <Dialog
       open={d !== null}
@@ -76,6 +86,24 @@ export function DecisionSheet({
               {d.findings.length ? capabilityLabels(d.findings) : "Ordinary work"}
             </h2>
             <p className="mt-1.5 text-14 text-gray-900">{d.reason}</p>
+            {approval && answeredBy && approval.status !== "pending" ? (
+              <p className="mt-3 flex items-center gap-1.5 text-13 text-gray-900">
+                {approval.status === "approved" ? "Approved" : "Denied"} by
+                <Person name={answeredBy.name} image={answeredBy.image} size="sm" />
+                {approval.grantMinutes ? <span>· {approval.grantMinutes} min</span> : null}
+                {approval.decidedAt ? (
+                  <span>
+                    · <RelativeTime date={approval.decidedAt} />
+                  </span>
+                ) : null}
+              </p>
+            ) : null}
+            {d.flagsmithReason || d.experiment ? (
+              <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                <FlagsmithReasonChip decision={d} />
+                {d.experiment ? <ExperimentChip experiment={d.experiment} /> : null}
+              </div>
+            ) : null}
           </DialogHeader>
 
           <div className="min-h-0 flex-1 overflow-y-auto">
@@ -141,10 +169,28 @@ export function DecisionSheet({
                     "Off"
                   )}
                 </Meta>
+                <Meta label="Flagsmith reason">
+                  {d.flagsmithReason ? (
+                    <span className="font-mono text-12" title={d.flagsmithReason}>
+                      {d.flagsmithReason}
+                    </span>
+                  ) : (
+                    "–"
+                  )}
+                </Meta>
+                <Meta label="Experiment">
+                  {d.experiment ? (
+                    <span className="font-mono text-12">
+                      {d.experiment.flag} → {d.experiment.variant}
+                    </span>
+                  ) : (
+                    "–"
+                  )}
+                </Meta>
                 <Meta label="Approval">
                   {d.approvalId ? (
                     <Link
-                      href="/approvals"
+                      href={href(`/approvals?approval=${d.approvalId}`)}
                       className="inline-flex items-center gap-0.5 font-mono text-12 hover:underline"
                     >
                       {d.approvalId}
@@ -157,7 +203,7 @@ export function DecisionSheet({
                 <Meta label="Grant">
                   {d.grantId ? (
                     <Link
-                      href="/agents"
+                      href={href("/agents")}
                       className="inline-flex items-center gap-0.5 font-mono text-12 hover:underline"
                     >
                       {d.grantId}

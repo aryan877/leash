@@ -2,6 +2,7 @@
 
 import { KILL_SWITCH_FLAG } from "@leash/core";
 import {
+  Avatar,
   Button,
   Dialog,
   DialogBody,
@@ -15,11 +16,15 @@ import {
 } from "@leash/ui";
 import { Play, Power } from "lucide-react";
 import { useState } from "react";
+import { useActors } from "@/lib/actors";
+import { usePlatform } from "@/lib/platform";
 import { useLeash } from "@/lib/store";
 
 /** The only red button on screen. When the switch is on it becomes "Resume agents". */
 export function KillSwitchButton() {
   const { kill, setKill } = useLeash();
+  const { can, whyNot } = usePlatform();
+  const allowed = can("kill");
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -37,21 +42,28 @@ export function KillSwitchButton() {
 
   return (
     <>
-      {on ? (
-        <Button variant="secondary" size="sm" onClick={() => setOpen(true)}>
-          <Play aria-hidden />
-          <span>
-            Resume<span className="max-sm:hidden"> agents</span>
-          </span>
-        </Button>
-      ) : (
-        <Button variant="danger" size="sm" onClick={() => setOpen(true)} disabled={!kill}>
-          <Power aria-hidden />
-          <span>
-            Kill<span className="max-sm:hidden"> switch</span>
-          </span>
-        </Button>
-      )}
+      <span title={allowed ? undefined : (whyNot("kill") ?? undefined)} className="inline-flex">
+        {on ? (
+          <Button variant="secondary" size="sm" onClick={() => setOpen(true)} disabled={!allowed}>
+            <Play aria-hidden />
+            <span>
+              Resume<span className="max-sm:hidden"> agents</span>
+            </span>
+          </Button>
+        ) : (
+          <Button
+            variant="danger"
+            size="sm"
+            onClick={() => setOpen(true)}
+            disabled={!kill || !allowed}
+          >
+            <Power aria-hidden />
+            <span>
+              Kill<span className="max-sm:hidden"> switch</span>
+            </span>
+          </Button>
+        )}
+      </span>
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogHeader onClose={() => setOpen(false)}>
@@ -123,8 +135,17 @@ export function KillSwitchButton() {
 }
 
 export function KillBanner() {
-  const { kill } = useLeash();
+  const { kill, events } = useLeash();
+  const actors = useActors();
   if (!kill?.on) return null;
+  const by = actors.kill(kill.changedAt ?? "", true);
+  // Who flipped it, when the most recent flip came from the Flagsmith dashboard (webhook).
+  const last = events.find(
+    (e) =>
+      e.type === "kill" ||
+      (e.type === "flagsmith" && e.change.feature === KILL_SWITCH_FLAG && !e.change.identity),
+  );
+  const viaFlagsmith = last?.type === "flagsmith" && last.change.enabled ? last.change : null;
   return (
     <div role="alert" className="relative z-40 bg-red-800 text-white">
       <div className="mx-auto flex min-h-10 w-full max-w-[1280px] flex-wrap items-center gap-x-3 gap-y-0.5 px-4 py-2 md:px-6">
@@ -135,6 +156,20 @@ export function KillBanner() {
         <span className="text-13 text-white/85">
           Every risky action is refused.
           {kill.changedAt ? <> Since {formatClock(kill.changedAt, false)}</> : null}
+          {viaFlagsmith ? (
+            <>
+              {" "}
+              · turned on in Flagsmith
+              {viaFlagsmith.changedBy ? ` by ${viaFlagsmith.changedBy}` : ""}
+            </>
+          ) : null}
+          {by && !viaFlagsmith ? (
+            <span className="inline-flex items-center gap-1.5 align-middle">
+              {" "}
+              · by <Avatar name={by.name} image={by.image} size="xs" className="bg-white/20" />
+              {by.name}
+            </span>
+          ) : null}
           {kill.reason ? <> · “{kill.reason}”</> : null}
         </span>
       </div>

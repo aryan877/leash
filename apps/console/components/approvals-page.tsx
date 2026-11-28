@@ -1,6 +1,6 @@
 "use client";
 
-import { type Approval, capabilities, flagFor } from "@leash/core";
+import { type Approval, capabilities, type Decision, flagFor } from "@leash/core";
 import {
   Button,
   Card,
@@ -9,14 +9,17 @@ import {
   EmptyState,
   formatCountdown,
   HighlightedText,
+  Person,
   RelativeTime,
   Skeleton,
   type Status,
   StatusPill,
   useNow,
 } from "@leash/ui";
-import { CheckCheck, Hourglass, Power, X } from "lucide-react";
-import { useState } from "react";
+import { CheckCheck, Hourglass, Lock, Power, X } from "lucide-react";
+import { useSearchParams } from "next/navigation";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useActors } from "@/lib/actors";
 import { APPROVAL_TIMEOUT_MS } from "@/lib/config";
 import {
   agentName,
@@ -27,9 +30,11 @@ import {
   maxGrantMinutes,
   uniqueCapabilities,
 } from "@/lib/format";
+import { usePlatform } from "@/lib/platform";
 import { useLeash } from "@/lib/store";
 import { AgentLabel } from "./agent";
 import { CapabilityChip, SeverityBadge } from "./capability";
+import { ExperimentChip, FlagsmithReasonChip } from "./flagsmith";
 import { Page, PageHeader, SectionTitle } from "./page";
 
 function Countdown({ createdAt }: { createdAt: string }) {
@@ -72,8 +77,22 @@ function TimeoutBar({ createdAt }: { createdAt: string }) {
   );
 }
 
-function ApprovalCard({ approval: a }: { approval: Approval }) {
+function ApprovalCard({
+  approval: a,
+  decision,
+  focused,
+}: {
+  approval: Approval;
+  decision?: Decision;
+  focused?: boolean;
+}) {
   const { answer, kill } = useLeash();
+  const { can, whyNot } = usePlatform();
+  const allowed = can("approve");
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (focused) ref.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [focused]);
   const [busy, setBusy] = useState<number | "deny" | null>(null);
   const options = grantOptions(a.findings);
   const action = describeAction(a.action);
@@ -87,7 +106,13 @@ function ApprovalCard({ approval: a }: { approval: Approval }) {
   };
 
   return (
-    <Card className="animate-fade-in overflow-hidden">
+    <Card
+      ref={ref}
+      className={cn(
+        "animate-fade-in scroll-mt-24 overflow-hidden",
+        focused && "shadow-[0_0_0_1px_var(--ds-blue-700),0_0_0_4px_var(--ds-blue-300)]",
+      )}
+    >
       <TimeoutBar createdAt={a.createdAt} />
       <div className="p-4 sm:p-5">
         <div className="flex items-start justify-between gap-3">
@@ -126,11 +151,16 @@ function ApprovalCard({ approval: a }: { approval: Approval }) {
             Asked <RelativeTime date={a.createdAt} /> · grant up to {maxGrantMinutes(a.findings)}{" "}
             min
           </span>
+          {decision ? <FlagsmithReasonChip decision={decision} /> : null}
+          {decision?.experiment ? <ExperimentChip experiment={decision.experiment} /> : null}
         </div>
       </div>
 
       <div className="border-t bg-gray-alpha-100 px-4 py-3.5 sm:px-5">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <div
+          className="flex flex-col gap-2 sm:flex-row sm:items-center"
+          title={allowed ? undefined : (whyNot("approve") ?? undefined)}
+        >
           <span className="font-medium text-13 text-gray-900 sm:mr-1">Approve for</span>
           <div
             className="grid gap-2 sm:flex"
@@ -142,7 +172,7 @@ function ApprovalCard({ approval: a }: { approval: Approval }) {
                 variant={i === 0 ? "primary" : "secondary"}
                 className="max-sm:h-11"
                 loading={busy === m}
-                disabled={busy !== null}
+                disabled={busy !== null || !allowed}
                 onClick={() => respond("approve", m)}
               >
                 {m} min
@@ -153,13 +183,19 @@ function ApprovalCard({ approval: a }: { approval: Approval }) {
             variant="secondary"
             className="max-sm:mt-1 max-sm:h-11 sm:ml-auto"
             loading={busy === "deny"}
-            disabled={busy !== null}
+            disabled={busy !== null || !allowed}
             onClick={() => respond("deny")}
           >
             <X aria-hidden />
             Deny
           </Button>
         </div>
+        {!allowed ? (
+          <p className="mt-3 flex items-center gap-1.5 text-12 text-amber-900">
+            <Lock className="size-3.5" aria-hidden />
+            {whyNot("approve")} You can watch this request but not answer it.
+          </p>
+        ) : null}
         <p className="mt-3 text-12 text-gray-800">
           Approving turns <code className="text-gray-900">{flags}</code> on for{" "}
           <code className="text-gray-900">{agentName(a.agent.id).name}</code> in Flagsmith. Leash
@@ -179,11 +215,21 @@ const decidedStatus: Record<Exclude<Approval["status"], "pending">, Status> = {
   expired: "expired",
 };
 
-function DecidedRow({ approval: a }: { approval: Approval }) {
+function DecidedRow({
+  approval: a,
+  decision: latest,
+}: {
+  approval: Approval;
+  decision?: Decision;
+}) {
+  // The agent's original "ask" no longer explains anything once a human has answered.
+  const decision = latest?.outcome === "ask" ? undefined : latest;
+  const actors = useActors();
+  const who = actors.approval(a);
   const status = a.status === "pending" ? "pending" : decidedStatus[a.status];
   const action = describeAction(a.action);
   return (
-    <li className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1.5 border-gray-alpha-200 border-b px-4 py-3 last:border-0 md:grid-cols-[148px_196px_minmax(0,1fr)_128px] md:items-center md:gap-x-5">
+    <li className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1.5 border-gray-alpha-200 border-b px-4 py-3 last:border-0 md:grid-cols-[148px_196px_minmax(0,1fr)_168px] md:items-center md:gap-x-5">
       <span className="order-2 justify-self-end md:order-none md:justify-self-start">
         <StatusPill
           status={status}
@@ -197,15 +243,29 @@ function DecidedRow({ approval: a }: { approval: Approval }) {
       <span className="order-1 min-w-0 md:order-none">
         <AgentLabel agent={a.agent} />
       </span>
-      <HighlightedText
-        text={action.text}
-        highlights={evidenceOf(a.findings)}
-        tone={a.status === "approved" ? "green" : a.status === "denied" ? "red" : "amber"}
-        focusWithin={36}
-        className="order-3 col-span-2 min-w-0 truncate font-mono text-12 text-gray-1000 md:order-none md:col-span-1"
-      />
-      <span className="order-4 col-span-2 self-center text-12 md:col-span-1 md:justify-self-end md:text-right text-12 text-gray-800 md:order-none">
-        {a.status === "expired" ? "No answer" : (a.decidedBy ?? "–")}
+      <span className="order-3 col-span-2 min-w-0 md:order-none md:col-span-1">
+        <HighlightedText
+          text={action.text}
+          highlights={evidenceOf(a.findings)}
+          tone={a.status === "approved" ? "green" : a.status === "denied" ? "red" : "amber"}
+          focusWithin={36}
+          className="block min-w-0 truncate font-mono text-12 text-gray-1000"
+        />
+        {decision?.flagsmithReason || decision?.experiment ? (
+          <span className="mt-1 flex min-w-0 items-center gap-1.5">
+            {decision.experiment ? <ExperimentChip experiment={decision.experiment} /> : null}
+            <FlagsmithReasonChip decision={decision} />
+          </span>
+        ) : null}
+      </span>
+      <span className="order-4 col-span-2 flex items-center gap-1 self-center text-12 text-gray-800 md:order-none md:col-span-1 md:justify-self-end">
+        {a.status === "expired" ? (
+          "No answer"
+        ) : who ? (
+          <Person name={who.name} image={who.image} size="xs" className="max-w-[110px]" />
+        ) : (
+          "–"
+        )}
         {a.decidedAt ? (
           <>
             {" · "}
@@ -218,8 +278,20 @@ function DecidedRow({ approval: a }: { approval: Approval }) {
 }
 
 export function ApprovalsPage() {
-  const { approvals, pending, ready, kill } = useLeash();
+  const { approvals, pending, ready, kill, events } = useLeash();
+  // Deep link from the approval email: /acme/approvals?approval=apr_…
+  const focus = useSearchParams().get("approval");
   const decided = approvals.filter((a) => a.status !== "pending");
+  // Latest decision per approval (events are newest first): the ask, then the final answer.
+  const decisionFor = useMemo(() => {
+    const map = new Map<string, Decision>();
+    for (const e of events) {
+      if (e.type === "decision" && e.decision.approvalId && !map.has(e.decision.approvalId)) {
+        map.set(e.decision.approvalId, e.decision);
+      }
+    }
+    return map;
+  }, [events]);
   const oldestFirst = [...pending].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
   return (
@@ -258,7 +330,12 @@ export function ApprovalsPage() {
       ) : (
         <div className="flex flex-col gap-4">
           {oldestFirst.map((a) => (
-            <ApprovalCard key={a.id} approval={a} />
+            <ApprovalCard
+              key={a.id}
+              approval={a}
+              decision={decisionFor.get(a.id)}
+              focused={a.id === focus}
+            />
           ))}
         </div>
       )}
@@ -270,7 +347,7 @@ export function ApprovalsPage() {
         ) : (
           <ul>
             {decided.slice(0, 50).map((a) => (
-              <DecidedRow key={a.id} approval={a} />
+              <DecidedRow key={a.id} approval={a} decision={decisionFor.get(a.id)} />
             ))}
           </ul>
         )}

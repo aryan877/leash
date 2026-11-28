@@ -22,6 +22,7 @@ import {
 import { Bot, Clock, X } from "lucide-react";
 import { useState } from "react";
 import { agentName, grantState, toolLabels } from "@/lib/format";
+import { usePlatform } from "@/lib/platform";
 import { useLeash } from "@/lib/store";
 import { AgentLabel, ToolIcon } from "./agent";
 import { CapabilityChip, SeverityBadge } from "./capability";
@@ -42,6 +43,8 @@ const cellStyle: Record<
 
 function RevokeButton({ grant, label = false }: { grant: Grant; label?: boolean }) {
   const { revoke } = useLeash();
+  const { can, whyNot } = usePlatform();
+  const allowed = can("grant");
   const [busy, setBusy] = useState(false);
   const onClick = async () => {
     setBusy(true);
@@ -49,16 +52,19 @@ function RevokeButton({ grant, label = false }: { grant: Grant; label?: boolean 
     setBusy(false);
   };
   return label ? (
-    <Button size="xs" variant="secondary" loading={busy} onClick={onClick}>
-      Revoke
-    </Button>
+    <span title={allowed ? undefined : (whyNot("grant") ?? undefined)} className="inline-flex">
+      <Button size="xs" variant="secondary" loading={busy} onClick={onClick} disabled={!allowed}>
+        Revoke
+      </Button>
+    </span>
   ) : (
     <Button
       size="icon-xs"
       variant="ghost"
       loading={busy}
       onClick={onClick}
-      title={`Revoke ${grant.capability} for ${grant.agentId}`}
+      disabled={!allowed}
+      title={allowed ? `Revoke ${grant.capability} for ${grant.agentId}` : (whyNot("grant") ?? "")}
       aria-label={`Revoke ${grant.capability} for ${grant.agentId}`}
       className="text-blue-900 hover:bg-blue-300 hover:text-blue-1000"
     >

@@ -142,20 +142,35 @@ export const LeashEventSchema = z.discriminatedUnion("type", [
     type: z.literal("decision"),
     id: z.string(),
     at: z.string(),
+    actorUserId: z.string().optional(),
     decision: DecisionSchema,
   }),
   z.object({
     type: z.literal("approval"),
     id: z.string(),
     at: z.string(),
+    actorUserId: z.string().optional(),
     approval: ApprovalSchema,
   }),
-  z.object({ type: z.literal("grant"), id: z.string(), at: z.string(), grant: GrantSchema }),
-  z.object({ type: z.literal("kill"), id: z.string(), at: z.string(), kill: KillSwitchSchema }),
+  z.object({
+    type: z.literal("grant"),
+    id: z.string(),
+    at: z.string(),
+    actorUserId: z.string().optional(),
+    grant: GrantSchema,
+  }),
+  z.object({
+    type: z.literal("kill"),
+    id: z.string(),
+    at: z.string(),
+    actorUserId: z.string().optional(),
+    kill: KillSwitchSchema,
+  }),
   z.object({
     type: z.literal("flagsmith"),
     id: z.string(),
     at: z.string(),
+    actorUserId: z.string().optional(),
     /** A change made in Flagsmith itself (dashboard, CLI, API), received by webhook. */
     change: z.object({
       feature: z.string(),
@@ -168,6 +183,7 @@ export const LeashEventSchema = z.discriminatedUnion("type", [
     type: z.literal("health"),
     id: z.string(),
     at: z.string(),
+    actorUserId: z.string().optional(),
     /** Leash reported this to Flagsmith Feature Health. */
     health: z.object({
       feature: z.string(),

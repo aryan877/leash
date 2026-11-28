@@ -1,0 +1,41 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { redirect } from "next/navigation";
+import { SignInForm } from "@/components/auth-forms";
+import { AuthShell } from "@/components/auth-shell";
+import { getSession, homeFor } from "@/lib/server/session";
+
+export const metadata: Metadata = { title: "Sign in · Leash" };
+
+const safeNext = (next?: string) =>
+  next?.startsWith("/") && !next.startsWith("//") ? next : undefined;
+
+export default async function SignIn({
+  searchParams,
+}: {
+  searchParams: Promise<{ next?: string; email?: string }>;
+}) {
+  const { next, email } = await searchParams;
+  const session = await getSession();
+  if (session) redirect(safeNext(next) ?? (await homeFor(session)));
+  const query = new URLSearchParams({ ...(next ? { next } : {}), ...(email ? { email } : {}) });
+  return (
+    <AuthShell
+      title="Sign in to Leash"
+      description="Approve, deny and watch what your team's AI agents try to do."
+      footer={
+        <>
+          New to Leash?{" "}
+          <Link
+            href={`/sign-up${query.size ? `?${query}` : ""}`}
+            className="text-gray-1000 hover:underline"
+          >
+            Create an account
+          </Link>
+        </>
+      }
+    >
+      <SignInForm next={safeNext(next)} email={email} />
+    </AuthShell>
+  );
+}

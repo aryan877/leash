@@ -1,7 +1,8 @@
 "use client";
 
-import { type Approval, flagFor, type LeashEvent } from "@leash/core";
+import { type Approval, flagFor, KILL_SWITCH_FLAG, type LeashEvent } from "@leash/core";
 import {
+  Avatar,
   Button,
   Card,
   cn,
@@ -26,6 +27,7 @@ import {
   X,
 } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
+import { type Actor, useActors } from "@/lib/actors";
 import {
   capabilityLabels,
   describeAction,
@@ -35,10 +37,21 @@ import {
 } from "@/lib/format";
 import { useLeash } from "@/lib/store";
 import { CapabilityChips } from "./capability";
+import { systemView } from "./flagsmith";
 import { Page, PageHeader } from "./page";
 
 type AuditEvent = Exclude<LeashEvent, { type: "decision" }>;
-type Filter = "all" | AuditEvent["type"];
+type Filter = "all" | "approval" | "grant" | "kill" | "flagsmith";
+
+/** Kill-switch flips made in Flagsmith count as kill-switch history too. */
+const matches = (e: AuditEvent, filter: Filter) => {
+  if (filter === "all") return true;
+  if (filter === "kill") {
+    return e.type === "kill" || (e.type === "flagsmith" && e.change.feature === KILL_SWITCH_FLAG);
+  }
+  if (filter === "flagsmith") return e.type === "flagsmith" || e.type === "health";
+  return e.type === filter;
+};
 
 type Tone = "green" | "amber" | "red" | "blue" | "gray";
 const toneClass: Record<Tone, string> = {
@@ -63,7 +76,18 @@ const Mono = ({ children }: { children: ReactNode }) => (
   <code className="font-mono text-12 text-gray-1000">{children}</code>
 );
 
-function approvalEntry(a: Approval): Entry {
+/** Avatar + name of the person behind an action, inline in a sentence. */
+function ActorName({ actor, fallback }: { actor: Actor | null; fallback?: string }) {
+  if (!actor) return <Strong>{fallback ?? "Someone"}</Strong>;
+  return (
+    <span className="inline-flex translate-y-[3px] items-center gap-1.5 font-medium text-gray-1000">
+      <Avatar name={actor.name} image={actor.image} size="sm" />
+      {actor.name}
+    </span>
+  );
+}
+
+function approvalEntry(a: Approval, actor: Actor | null): Entry {
   const who = <Mono>{a.agent.id}</Mono>;
   const what = capabilityLabels(a.findings).toLowerCase();
   const caps = uniqueCapabilities(a.findings).join(", ");
@@ -99,7 +123,8 @@ function approvalEntry(a: Approval): Entry {
         tone: "green",
         title: (
           <>
-            <Strong>{a.decidedBy ?? "Someone"}</Strong> approved <Mono>{caps}</Mono> for {who}
+            <ActorName actor={actor} fallback={a.decidedBy} /> approved <Mono>{caps}</Mono> for{" "}
+            {who}
             {a.grantMinutes ? <> · {a.grantMinutes} min</> : null}
           </>
         ),
@@ -111,7 +136,7 @@ function approvalEntry(a: Approval): Entry {
         tone: "red",
         title: (
           <>
-            <Strong>{a.decidedBy ?? "Someone"}</Strong> denied <Mono>{caps}</Mono> for {who}
+            <ActorName actor={actor} fallback={a.decidedBy} /> denied <Mono>{caps}</Mono> for {who}
           </>
         ),
         detail: command,
@@ -130,10 +155,10 @@ function approvalEntry(a: Approval): Entry {
   }
 }
 
-function describe(e: AuditEvent): Entry {
+function describe(e: AuditEvent, actor: Actor | null): Entry {
   switch (e.type) {
     case "approval":
-      return approvalEntry(e.approval);
+      return approvalEntry(e.approval, actor);
     case "grant": {
       const g = e.grant;
       const flag = <Mono>{flagFor(g.capability)}</Mono>;
@@ -144,7 +169,14 @@ function describe(e: AuditEvent): Entry {
           tone: "gray",
           title: (
             <>
-              Grant revoked: {flag} is off again for {who}
+              {actor ? (
+                <>
+                  <ActorName actor={actor} /> revoked the grant:{" "}
+                </>
+              ) : (
+                "Grant revoked: "
+              )}
+              {flag} is off again for {who}
             </>
           ),
           detail: `Was due to expire at ${formatClock(g.expiresAt, false)}. Identity override removed.`,
@@ -180,8 +212,14 @@ function describe(e: AuditEvent): Entry {
             tone: "red",
             title: (
               <>
-                Kill switch turned <span className="font-medium text-red-900">on</span>. Every agent
-                stopped.
+                {actor ? (
+                  <>
+                    <ActorName actor={actor} /> turned the kill switch{" "}
+                  </>
+                ) : (
+                  "Kill switch turned "
+                )}
+                <span className="font-medium text-red-900">on</span>. Every agent stopped.
               </>
             ),
             detail: e.kill.reason ? `“${e.kill.reason}”` : undefined,
@@ -189,9 +227,28 @@ function describe(e: AuditEvent): Entry {
         : {
             icon: Play,
             tone: "green",
-            title: <>Kill switch turned off. Agents resumed.</>,
+            title: actor ? (
+              <>
+                <ActorName actor={actor} /> turned the kill switch off. Agents resumed.
+              </>
+            ) : (
+              <>Kill switch turned off. Agents resumed.</>
+            ),
             detail: e.kill.reason ? `“${e.kill.reason}”` : undefined,
           };
+    case "flagsmith":
+    case "health": {
+      const view = systemView(e);
+      return {
+        icon: view.icon,
+        tone: view.tone,
+        title: <span className="text-gray-1000">{view.text}</span>,
+        detail:
+          e.type === "flagsmith"
+            ? "Changed in Flagsmith itself and received by webhook."
+            : `Reported to Flagsmith Feature Health${e.health.agentId ? ` for ${e.health.agentId}` : ""}.`,
+      };
+    }
   }
 }
 
@@ -207,6 +264,7 @@ function dayLabel(iso: string) {
 
 export function AuditPage() {
   const { events, flagsmithUrl, ready } = useLeash();
+  const actors = useActors();
   const [filter, setFilter] = useState<Filter>("all");
   const links = flagsmithLinks(flagsmithUrl);
 
@@ -215,11 +273,15 @@ export function AuditPage() {
     [events],
   );
   const counts = useMemo(() => {
-    const c = { all: audit.length, approval: 0, grant: 0, kill: 0 };
-    for (const e of audit) c[e.type]++;
+    const c = { all: audit.length, approval: 0, grant: 0, kill: 0, flagsmith: 0 };
+    for (const e of audit) {
+      for (const f of ["approval", "grant", "kill", "flagsmith"] as const) {
+        if (matches(e, f)) c[f]++;
+      }
+    }
     return c;
   }, [audit]);
-  const shown = audit.filter((e) => filter === "all" || e.type === filter);
+  const shown = audit.filter((e) => matches(e, filter));
 
   const groups: { day: string; items: AuditEvent[] }[] = [];
   for (const e of shown) {
@@ -233,7 +295,7 @@ export function AuditPage() {
     <Page className="max-w-[960px]">
       <PageHeader
         title="Audit"
-        description="Approvals, grants and kill-switch changes, newest first. Every one of them is also a flag change in Flagsmith, whose audit log is the record of who changed what."
+        description="Approvals, grants, kill-switch flips, changes made directly in Flagsmith and Feature Health reports, newest first. Flagsmith's own audit log is the record of who changed what."
         actions={
           links ? (
             <Button asChild variant="secondary">
@@ -247,7 +309,7 @@ export function AuditPage() {
       />
 
       <SegmentedControl<Filter>
-        className="mb-6"
+        className="mb-6 max-w-full overflow-x-auto [scrollbar-width:none]"
         label="Filter events"
         value={filter}
         onValueChange={setFilter}
@@ -256,6 +318,7 @@ export function AuditPage() {
           { value: "approval", label: "Approvals", count: counts.approval },
           { value: "grant", label: "Grants", count: counts.grant },
           { value: "kill", label: "Kill switch", count: counts.kill },
+          { value: "flagsmith", label: "Flagsmith", count: counts.flagsmith },
         ]}
       />
 
@@ -284,7 +347,7 @@ export function AuditPage() {
                   aria-hidden
                 />
                 {g.items.map((e) => {
-                  const entry = describe(e);
+                  const entry = describe(e, actors.event(e));
                   const Icon = entry.icon;
                   return (
                     <li key={e.id} className="relative flex gap-4 py-2.5">

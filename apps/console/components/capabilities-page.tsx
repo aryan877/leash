@@ -1,6 +1,6 @@
 "use client";
 
-import { KILL_SWITCH_FLAG } from "@leash/core";
+import { KILL_SWITCH_FLAG, type LeashEvent } from "@leash/core";
 import {
   Button,
   Card,
@@ -15,9 +15,10 @@ import {
   TableHeader,
   TableRow,
 } from "@leash/ui";
-import { ArrowUpRight, Power } from "lucide-react";
+import { ArrowUpRight, HeartPulse, Power } from "lucide-react";
 import { flagsmithLinks } from "@/lib/format";
 import { useLeash } from "@/lib/store";
+import { WorksWith } from "./agent";
 import { SeverityBadge } from "./capability";
 import { Page, PageHeader } from "./page";
 
@@ -37,8 +38,15 @@ function FlagsmithLink({ href, children }: { href?: string; children: React.Reac
 }
 
 export function CapabilitiesPage() {
-  const { catalogue, flagsmithUrl, agents, kill, ready } = useLeash();
+  const { catalogue, flagsmithUrl, agents, kill, ready, events } = useLeash();
   const links = flagsmithLinks(flagsmithUrl);
+
+  // Latest Feature Health report per flag (events are newest first).
+  const health = new Map<string, Extract<LeashEvent, { type: "health" }>["health"]>();
+  for (const e of events) {
+    if (e.type === "health" && !health.has(e.health.feature))
+      health.set(e.health.feature, e.health);
+  }
 
   const usage = (cap: string) => {
     let granted = 0;
@@ -67,6 +75,8 @@ export function CapabilitiesPage() {
           ) : null
         }
       />
+
+      <WorksWith className="mb-4" />
 
       <Card
         className={cn(
@@ -134,6 +144,7 @@ export function CapabilitiesPage() {
             <TableBody>
               {catalogue.map((c) => {
                 const u = usage(c.id);
+                const h = health.get(c.flag);
                 return (
                   <TableRow key={c.id}>
                     <TableCell className="py-3">
@@ -168,13 +179,24 @@ export function CapabilitiesPage() {
                       </span>
                     </TableCell>
                     <TableCell className="whitespace-nowrap text-13">
+                      {h?.status === "unhealthy" ? (
+                        <span
+                          className="mb-0.5 flex items-center gap-1.5 font-medium text-red-900"
+                          title={h.reason}
+                        >
+                          <HeartPulse className="size-3.5" aria-hidden />
+                          Unhealthy in Flagsmith
+                        </span>
+                      ) : null}
                       {u.granted || u.allowed ? (
                         <span className="flex flex-col gap-0.5">
                           {u.granted ? (
                             <span className="text-blue-900">{u.granted} granted</span>
                           ) : null}
                           {u.allowed ? (
-                            <span className="text-green-900">{u.allowed} allowed by segment</span>
+                            <span className="text-green-900">
+                              {u.allowed} allowed without asking
+                            </span>
                           ) : null}
                         </span>
                       ) : (
@@ -182,7 +204,9 @@ export function CapabilitiesPage() {
                       )}
                     </TableCell>
                     <TableCell className="text-right">
-                      <FlagsmithLink href={links?.feature(c.flag)}>Flagsmith</FlagsmithLink>
+                      <FlagsmithLink href={c.flagsmithUrl ?? links?.feature(c.flag)}>
+                        Flagsmith
+                      </FlagsmithLink>
                     </TableCell>
                   </TableRow>
                 );

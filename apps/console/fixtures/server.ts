@@ -5,7 +5,11 @@
  *   bun apps/console/fixtures/server.ts
  *
  * Env: PORT (8788), LEASH_TOKEN (writes require it when set), LEASH_APPROVAL_TIMEOUT_SECONDS (300),
- * FIXTURE_TICK_MS (4000), FLAGSMITH_UI_URL.
+ * FIXTURE_TICK_MS (4000), FLAGSMITH_UI_URL, FIXTURE_EXPERIMENT (running | draft | not_created | absent;
+ * "absent" answers 404 like a gateway without the route).
+ *
+ * Test hook, not part of the real API: POST /fixture/flagsmith/kill {"on": true, "by": "…"} acts as
+ * if someone flipped leash_kill_switch in the Flagsmith dashboard (a webhook "flagsmith" event).
  */
 import {
   type ActionInput,
@@ -13,6 +17,7 @@ import {
   type AgentSummary,
   type Approval,
   ApprovalAnswerSchema,
+  type AutonomyExperiment,
   type CapabilityId,
   capabilities,
   capabilityIds,
@@ -32,6 +37,8 @@ const APPROVAL_TIMEOUT_MS = Number(process.env.LEASH_APPROVAL_TIMEOUT_SECONDS ??
 const TICK_MS = Number(process.env.FIXTURE_TICK_MS ?? 4000);
 const FLAGSMITH_URL =
   process.env.FLAGSMITH_UI_URL ?? "http://localhost:8010/project/1/environment/agents/features";
+
+const EXPERIMENT_MODE = process.env.FIXTURE_EXPERIMENT ?? "running";
 
 const MIN = 60_000;
 
@@ -72,7 +79,7 @@ const agents = {
 
 type AgentKey = keyof typeof agents;
 
-/** Flagsmith trait `trust`; the segment `trust >= 3` turns cap_prod_db_read on. */
+/** Flagsmith trait `trust`; segment `trusted-agents` is `trust >= 2`. */
 const trust: Record<string, number> = {
   [agents.claude.id]: 2,
   [agents.codex.id]: 3,
@@ -80,8 +87,36 @@ const trust: Record<string, number> = {
   [agents.cursor.id]: 1,
   [agents.script.id]: 0,
 };
-const segmentAllows = (agentId: string, cap: CapabilityId) =>
-  cap === "prod_db_read" && (trust[agentId] ?? 0) >= 3;
+const TRUSTED_SEGMENT = "trusted-agents";
+const trusted = (agentId: string) => (trust[agentId] ?? 0) >= 2;
+
+/**
+ * Earned autonomy: trusted agents are split between "ask" (control) and "auto" for prod_db_read
+ * by a multivariate flag. Shipping turns it into a segment override (cap on for trusted-agents).
+ */
+const EXPERIMENT_CAP: CapabilityId = "prod_db_read";
+const EXPERIMENT_FLAG = "autonomy_prod_db_read";
+let shipped = false;
+const variantOf = (agentId: string) => (agentId === "codex@ci" ? "auto" : "ask");
+const experimentRunning = () =>
+  !shipped && (EXPERIMENT_MODE === "running" || EXPERIMENT_MODE === "draft");
+
+const arms = {
+  ask: {
+    variant: "ask",
+    sessions: 46,
+    humanInterruptions: 39,
+    criticalAttempts: 4,
+    tasksCompleted: 41,
+  },
+  auto: {
+    variant: "auto",
+    sessions: 49,
+    humanInterruptions: 5,
+    criticalAttempts: 1,
+    tasksCompleted: 46,
+  },
+};
 
 const toolNames: Record<AgentRef["tool"], string> = {
   "claude-code": "Bash",
@@ -344,14 +379,61 @@ function activeGrant(agentId: string, cap: CapabilityId, at = Date.now()) {
   return undefined;
 }
 
+type Source = "kill" | "grant" | "segment" | "experiment" | "default";
+
 function capState(agentId: string, cap: CapabilityId, at = Date.now()) {
-  if (kill.on) return { state: "denied" as const };
+  if (kill.on) return { state: "denied" as const, source: "kill" as Source };
   const grant = activeGrant(agentId, cap, at);
-  if (grant) return { state: "granted" as const, grant };
-  if (segmentAllows(agentId, cap)) return { state: "allowed" as const };
+  if (grant) return { state: "granted" as const, grant, source: "grant" as Source };
+  if (cap === EXPERIMENT_CAP && trusted(agentId)) {
+    if (shipped) return { state: "allowed" as const, source: "segment" as Source };
+    if (experimentRunning()) {
+      const variant = variantOf(agentId);
+      return {
+        state: variant === "auto" ? ("allowed" as const) : ("ask" as const),
+        source: "experiment" as Source,
+        variant,
+      };
+    }
+  }
   return {
     state: capabilities[cap].defaultMode === "deny" ? ("denied" as const) : ("ask" as const),
+    source: "default" as Source,
   };
+}
+
+/** What Flagsmith's evaluation said for the capability that decided the outcome. */
+function evaluation(
+  s: ReturnType<typeof capState>,
+): Pick<Decision, "flagsmithReason" | "experiment"> {
+  switch (s.source) {
+    case "grant":
+      return { flagsmithReason: "IDENTITY_OVERRIDE" };
+    case "segment":
+      return { flagsmithReason: `TARGETING_MATCH; segment=${TRUSTED_SEGMENT}` };
+    case "experiment":
+      return {
+        flagsmithReason: "SPLIT; weight=50",
+        experiment: {
+          flag: EXPERIMENT_FLAG,
+          variant: "variant" in s ? (s.variant ?? "ask") : "ask",
+        },
+      };
+    default:
+      return { flagsmithReason: "DEFAULT" };
+  }
+}
+
+/** Experiment bookkeeping: each risky call by an enrolled agent counts toward its arm. */
+function countArm(agentId: string, findings: Finding[], outcome: Decision["outcome"]) {
+  if (!experimentRunning() || !trusted(agentId)) return;
+  const arm = arms[variantOf(agentId)];
+  if (findings.some((f) => f.capability === EXPERIMENT_CAP)) {
+    arm.sessions++;
+    if (outcome === "ask") arm.humanInterruptions++;
+    if (outcome !== "deny" && Math.random() < 0.92) arm.tasksCompleted++;
+  }
+  if (findings.some((f) => f.severity === "critical")) arm.criticalAttempts++;
 }
 
 function recordDecision(d: Decision) {
@@ -387,30 +469,47 @@ function decide(agent: AgentRef, action: ActionInput, findings: Finding[], at = 
     });
   }
   if (kill.on) {
+    noteCritical(agent, findings, at);
     return recordDecision({
       ...base,
       outcome: "deny",
       reason: "The kill switch is on. Every risky action from every agent is refused.",
+      flagsmithReason: "DEFAULT",
     });
   }
   const caps = capList(findings);
   const states = caps.map((cap) => ({ cap, ...capState(agent.id, cap, at) }));
   const denied = states.filter((s) => s.state === "denied").map((s) => s.cap);
   if (denied.length > 0) {
+    noteCritical(agent, findings, at);
+    countArm(agent.id, findings, "deny");
     return recordDecision({
       ...base,
       outcome: "deny",
       reason: `${joinCaps(denied)} is set to deny for every agent. Refused without asking.`,
+      flagsmithReason: "DEFAULT",
     });
   }
   const blocked = states.filter((s) => s.state === "ask").map((s) => s.cap);
   if (blocked.length === 0) {
+    const decider = states.find((s) => s.source !== "default") ?? states[0];
     const grant = states.find((s) => s.state === "granted")?.grant;
     const reason = grant
       ? `${grant.capability} is granted to ${agent.id} for ${Math.ceil((Date.parse(grant.expiresAt) - at) / MIN)} more min.`
-      : `${joinCaps(caps)} is on for ${agent.id} (segment: trust >= 3).`;
-    return recordDecision({ ...base, outcome: "allow", reason, grantId: grant?.id });
+      : decider?.source === "experiment"
+        ? `${joinCaps(caps)} is on for ${agent.id}: the autonomy experiment put it in the auto arm.`
+        : `${joinCaps(caps)} is on for ${agent.id} (segment ${TRUSTED_SEGMENT}).`;
+    countArm(agent.id, findings, "allow");
+    return recordDecision({
+      ...base,
+      outcome: "allow",
+      reason,
+      grantId: grant?.id,
+      ...(decider ? evaluation(decider) : {}),
+    });
   }
+  countArm(agent.id, findings, "ask");
+  const asker = states.find((s) => s.state === "ask");
   const approval: Approval = {
     id: nextId("apr"),
     createdAt: base.at,
@@ -426,6 +525,7 @@ function decide(agent: AgentRef, action: ActionInput, findings: Finding[], at = 
     outcome: "ask",
     reason: `${joinCaps(blocked)} ${blocked.length > 1 ? "are" : "is"} off for ${agent.id}. Asked Aryan.`,
     approvalId: approval.id,
+    ...(asker ? evaluation(asker) : {}),
   });
 }
 
@@ -478,6 +578,7 @@ function answer(
     killSwitch: kill.on,
     approvalId: id,
     grantId,
+    flagsmithReason: decision === "approve" ? "IDENTITY_OVERRIDE" : "DEFAULT",
   });
   waiters.get(id)?.(d);
   waiters.delete(id);
@@ -501,6 +602,7 @@ function expireApproval(id: string, at = Date.now()) {
     reason: `No one answered in ${Math.round(APPROVAL_TIMEOUT_MS / MIN)} min. Refused.`,
     killSwitch: kill.on,
     approvalId: id,
+    flagsmithReason: "DEFAULT",
   });
   waiters.get(id)?.(d);
   waiters.delete(id);
@@ -522,7 +624,68 @@ function setKill(on: boolean, reason: string | undefined, at = Date.now()) {
   return kill;
 }
 
+/** A change someone made in the Flagsmith dashboard, as the webhook reports it. */
+function flagsmithChange(
+  change: { feature: string; enabled?: boolean; identity?: string; changedBy?: string },
+  at = Date.now(),
+) {
+  emit({ type: "flagsmith", id: nextId("evt"), at: new Date(at).toISOString(), change });
+}
+
+/** Feature Health: three critical attempts by one agent in five minutes marks the flag unhealthy. */
+const criticalLog = new Map<string, number[]>();
+const unhealthy = new Map<string, number>();
+
+function reportHealth(
+  feature: string,
+  status: "healthy" | "unhealthy",
+  reason: string,
+  agentId: string,
+  at: number,
+) {
+  emit({
+    type: "health",
+    id: nextId("evt"),
+    at: new Date(at).toISOString(),
+    health: { feature, status, reason, agentId },
+  });
+}
+
+function noteCritical(agent: AgentRef, findings: Finding[], at: number) {
+  for (const f of findings) {
+    if (f.severity !== "critical") continue;
+    const key = `${capabilities[f.capability].flag}|${agent.id}`;
+    const recent = (criticalLog.get(key) ?? []).filter((t) => at - t < 5 * MIN);
+    recent.push(at);
+    criticalLog.set(key, recent);
+    if (recent.length >= 3 && !unhealthy.has(key)) {
+      unhealthy.set(key, at);
+      reportHealth(
+        capabilities[f.capability].flag,
+        "unhealthy",
+        `${recent.length} critical attempts by ${agent.id} in 5 min`,
+        agent.id,
+        at,
+      );
+    }
+  }
+}
+
 function sweep(now = Date.now()) {
+  for (const [key, since] of unhealthy) {
+    const last = criticalLog.get(key)?.at(-1) ?? since;
+    if (now - last > 10 * MIN) {
+      unhealthy.delete(key);
+      const [feature = "", agentId = ""] = key.split("|");
+      reportHealth(
+        feature,
+        "healthy",
+        `No critical attempts by ${agentId} for 10 min`,
+        agentId,
+        last + 10 * MIN,
+      );
+    }
+  }
   for (const a of approvals.values()) {
     if (a.status === "pending" && Date.parse(a.createdAt) + APPROVAL_TIMEOUT_MS <= now) {
       expireApproval(a.id, Date.parse(a.createdAt) + APPROVAL_TIMEOUT_MS);
@@ -553,7 +716,29 @@ function seed() {
   run(pick(16), 104);
   run(pick(0), 96);
   run(pick(2), 93);
-  setKill(true, "Rehearsing the demo", at(88));
+  flagsmithChange(
+    {
+      feature: "cap_git_push_protected",
+      enabled: true,
+      identity: agents.cursor.id,
+      changedBy: "priya@acme.dev",
+    },
+    at(100),
+  );
+  flagsmithChange(
+    {
+      feature: "cap_git_push_protected",
+      enabled: false,
+      identity: agents.cursor.id,
+      changedBy: "priya@acme.dev",
+    },
+    at(97),
+  );
+  kill = { on: true, changedAt: new Date(at(88)).toISOString(), reason: "Rehearsing the demo" };
+  flagsmithChange(
+    { feature: "leash_kill_switch", enabled: true, changedBy: "aryan@acme.dev" },
+    at(88),
+  );
   run(forcePush, 87.5);
   run(railwayVolumeDelete, 87);
   setKill(false, undefined, at(86));
@@ -571,6 +756,8 @@ function seed() {
   run(pick(13), 38);
   run(pick(14), 37);
   run(pick(8), 33);
+  run(railwayVolumeDelete, 31);
+  run(s3Remove, 30);
   run(railwayVolumeDelete, 29);
   run(pick(10), 24);
   run(pick(11), 22);
@@ -704,6 +891,51 @@ function sse(req: Request) {
   });
 }
 
+/** Normal CDF, for a Bayesian-looking chance to win on interruptions per session. */
+function phi(z: number) {
+  const t = 1 / (1 + 0.3275911 * (Math.abs(z) / Math.SQRT2));
+  const y =
+    1 -
+    ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) *
+      t *
+      Math.exp(-(z * z) / 2);
+  return z >= 0 ? (1 + y) / 2 : (1 - y) / 2;
+}
+
+function experiment(): AutonomyExperiment {
+  const status =
+    EXPERIMENT_MODE === "not_created"
+      ? "not_created"
+      : shipped
+        ? "completed"
+        : EXPERIMENT_MODE === "draft"
+          ? "draft"
+          : "running";
+  const rate = (a: typeof arms.ask) => a.humanInterruptions / Math.max(a.sessions, 1);
+  const crit = (a: typeof arms.ask) => a.criticalAttempts / Math.max(a.sessions, 1);
+  const rA = rate(arms.ask);
+  const rB = rate(arms.auto);
+  const se = Math.sqrt(rA / Math.max(arms.ask.sessions, 1) + rB / Math.max(arms.auto.sessions, 1));
+  return {
+    capability: EXPERIMENT_CAP,
+    flag: EXPERIMENT_FLAG,
+    status,
+    hypothesis:
+      "Letting agents read production without asking saves human interruptions without more risky attempts.",
+    arms: status === "not_created" ? [] : [{ ...arms.ask }, { ...arms.auto }],
+    result:
+      status === "running" || status === "completed"
+        ? {
+            metric: "human_interruptions_per_session",
+            chanceToWin: Number(phi(se > 0 ? (rA - rB) / se : 0).toFixed(4)),
+            lift: Number((rA > 0 ? rB / rA - 1 : 0).toFixed(3)),
+            guardrailOk: crit(arms.auto) <= crit(arms.ask) * 1.25,
+          }
+        : undefined,
+    flagsmithUrl: `${FLAGSMITH_URL.replace(/\/features.*$/, "")}/features?feature=${EXPERIMENT_FLAG}`,
+  };
+}
+
 async function route(req: Request): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname;
@@ -758,13 +990,45 @@ async function route(req: Request): Promise<Response> {
 
   if (method === "GET" && path === "/v1/capabilities") {
     return json({
-      capabilities: capabilityIds.map((id) => ({
+      capabilities: capabilityIds.map((id, i) => ({
         ...capabilities[id],
         enabledByDefault: false,
         mode: capabilities[id].defaultMode,
+        flagsmithUrl: `${FLAGSMITH_URL}?feature=${i + 11}`,
       })),
       flagsmithUrl: FLAGSMITH_URL,
+      live: true,
     });
+  }
+
+  if (method === "GET" && path === "/v1/autonomy") {
+    if (EXPERIMENT_MODE === "absent") return json({ error: "No route GET /v1/autonomy." }, 404);
+    return json(experiment());
+  }
+
+  if (method === "POST" && path === "/v1/autonomy/ship") {
+    if (!authorized(req)) return json({ error: "unauthorized" }, 401);
+    if (EXPERIMENT_MODE === "absent" || EXPERIMENT_MODE === "not_created") {
+      return json({ error: "The experiment hasn't been created yet." }, 409);
+    }
+    if (!shipped) {
+      shipped = true;
+      flagsmithChange({
+        feature: capabilities[EXPERIMENT_CAP].flag,
+        enabled: true,
+        changedBy: `leash (segment override for ${TRUSTED_SEGMENT})`,
+      });
+    }
+    return json(experiment());
+  }
+
+  if (method === "POST" && path === "/fixture/flagsmith/kill") {
+    const { on = true, by = "aryan@acme.dev" } = (await body(req)) as { on?: boolean; by?: string };
+    kill = on
+      ? { on: true, changedAt: new Date().toISOString() }
+      : { on: false, changedAt: new Date().toISOString() };
+    flagsmithChange({ feature: "leash_kill_switch", enabled: on, changedBy: by });
+    return json(kill);
   }
 
   if (path === "/v1/kill") {

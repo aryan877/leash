@@ -1,8 +1,5 @@
-import type { Metadata } from "next";
-import { AuditPage } from "@/components/audit-page";
+import { redirectIntoOrg } from "@/lib/server/redirect";
 
-export const metadata: Metadata = { title: "Audit · Leash" };
-
-export default function Page() {
-  return <AuditPage />;
+export default async function Page() {
+  return redirectIntoOrg("/audit");
 }

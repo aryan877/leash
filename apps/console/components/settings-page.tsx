@@ -1,0 +1,217 @@
+"use client";
+
+import { authClient } from "@leash/auth/client";
+import {
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+  Field,
+  Input,
+  StatusDot,
+} from "@leash/ui";
+import { useRouter } from "next/navigation";
+import { type FormEvent, useEffect, useState } from "react";
+import { toast } from "sonner";
+import { usePlatform } from "@/lib/platform";
+import { FlagsmithConnect } from "./flagsmith-connect";
+import { Page, PageHeader } from "./page";
+
+const slugify = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+
+function General() {
+  const { organization, can, whyNot } = usePlatform();
+  const router = useRouter();
+  const [name, setName] = useState(organization.name);
+  const [slug, setSlug] = useState(organization.slug);
+  const [busy, setBusy] = useState(false);
+  const allowed = can("orgSettings");
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    const { error } = await authClient.organization.update({
+      organizationId: organization.id,
+      data: { name: name.trim(), slug: slugify(slug) },
+    });
+    setBusy(false);
+    if (error) {
+      toast.error("Couldn't save", { description: error.message });
+      return;
+    }
+    toast.success("Saved");
+    if (slugify(slug) !== organization.slug) router.replace(`/${slugify(slug)}/settings`);
+    router.refresh();
+  };
+  return (
+    <form onSubmit={submit}>
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>Organisation</CardTitle>
+            <CardDescription>Shown in the switcher, emails and every URL.</CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent className="grid gap-4 sm:grid-cols-2">
+          <Field label="Name" htmlFor="org-name">
+            <Input
+              id="org-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              disabled={!allowed}
+              required
+            />
+          </Field>
+          <Field label="Slug" htmlFor="org-slug" hint={`leash.example/${slugify(slug) || "…"}`}>
+            <Input
+              id="org-slug"
+              value={slug}
+              onChange={(e) => setSlug(e.target.value)}
+              disabled={!allowed}
+              required
+            />
+          </Field>
+        </CardContent>
+        <CardFooter className="justify-between">
+          <span className="text-12 text-gray-800">{allowed ? "" : whyNot("orgSettings")}</span>
+          <Button type="submit" variant="primary" loading={busy} disabled={!allowed}>
+            Save
+          </Button>
+        </CardFooter>
+      </Card>
+    </form>
+  );
+}
+
+function Gateway() {
+  const { organization } = usePlatform();
+  const [mode, setMode] = useState<string | null>(null);
+  useEffect(() => {
+    fetch(`/api/leash/${organization.slug}/health`, { cache: "no-store" })
+      .then((r) => setMode(r.ok ? (r.headers.get("x-leash-gateway-mode") ?? "unknown") : "offline"))
+      .catch(() => setMode("offline"));
+  }, [organization.slug]);
+  const copy: Record<string, { tone: "green" | "amber" | "red" | "gray"; text: string }> = {
+    multi: {
+      tone: "green",
+      text: "Multi-tenant: the gateway enforces this organisation's roles itself.",
+    },
+    legacy: {
+      tone: "amber",
+      text: "Single-tenant v1 gateway: the console checks roles and records who acted before proxying.",
+    },
+    offline: { tone: "red", text: "The gateway isn't answering." },
+  };
+  const c = mode
+    ? (copy[mode] ?? { tone: "gray" as const, text: mode })
+    : { tone: "gray" as const, text: "Checking…" };
+  return (
+    <Card>
+      <CardHeader>
+        <div>
+          <CardTitle>Gateway</CardTitle>
+          <CardDescription>
+            The console reaches it server-side with LEASH_INTERNAL_TOKEN.
+          </CardDescription>
+        </div>
+      </CardHeader>
+      <CardContent className="flex items-center gap-2 text-13 text-gray-1000">
+        <StatusDot tone={c.tone} />
+        {c.text}
+      </CardContent>
+    </Card>
+  );
+}
+
+function DangerZone() {
+  const { organization, can, whyNot } = usePlatform();
+  const router = useRouter();
+  const [confirm, setConfirm] = useState("");
+  const [busy, setBusy] = useState(false);
+  const allowed = can("deleteOrg");
+  const remove = async () => {
+    setBusy(true);
+    const { error } = await authClient.organization.delete({ organizationId: organization.id });
+    setBusy(false);
+    if (error) {
+      toast.error("Couldn't delete the organisation", { description: error.message });
+      return;
+    }
+    toast(`${organization.name} was deleted`);
+    router.push("/");
+    router.refresh();
+  };
+  return (
+    <Card className="shadow-[0_0_0_1px_var(--ds-red-400)]">
+      <CardHeader>
+        <div>
+          <CardTitle>Delete organisation</CardTitle>
+          <CardDescription>
+            Removes {organization.name}, its members, agent tokens and history from Leash. Your
+            Flagsmith project stays where it is.
+          </CardDescription>
+        </div>
+      </CardHeader>
+      <CardContent>
+        <Field label={`Type ${organization.slug} to confirm`} htmlFor="confirm-delete">
+          <Input
+            id="confirm-delete"
+            value={confirm}
+            onChange={(e) => setConfirm(e.target.value)}
+            disabled={!allowed}
+            autoComplete="off"
+          />
+        </Field>
+      </CardContent>
+      <CardFooter className="justify-between">
+        <span className="text-12 text-gray-800">
+          {allowed ? "This can't be undone." : whyNot("deleteOrg")}
+        </span>
+        <Button
+          variant="secondary"
+          className="text-red-900"
+          loading={busy}
+          disabled={!allowed || confirm !== organization.slug}
+          onClick={remove}
+        >
+          Delete {organization.name}
+        </Button>
+      </CardFooter>
+    </Card>
+  );
+}
+
+export function SettingsPage() {
+  const { organization, can } = usePlatform();
+  return (
+    <Page className="max-w-[880px]">
+      <PageHeader title="Settings" description={`${organization.name} on Leash.`} />
+      <div className="flex flex-col gap-6">
+        <General />
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle>Flagsmith</CardTitle>
+              <CardDescription>
+                Where this organisation's switches live. Re-check after changing things in
+                Flagsmith.
+              </CardDescription>
+            </div>
+          </CardHeader>
+          <CardContent>
+            <FlagsmithConnect org={organization.slug} canEdit={can("flagsmith")} />
+          </CardContent>
+        </Card>
+        <Gateway />
+        <DangerZone />
+      </div>
+    </Page>
+  );
+}

@@ -1,0 +1,315 @@
+"use client";
+
+import {
+  Button,
+  Card,
+  CodeBlock,
+  CopyButton,
+  Dialog,
+  DialogBody,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  EmptyState,
+  Field,
+  Input,
+  Person,
+  RelativeTime,
+  SegmentedControl,
+  Skeleton,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@leash/ui";
+import { KeyRound, TriangleAlert } from "lucide-react";
+import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
+
+export interface TokenRow {
+  id: string;
+  name: string;
+  prefix: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  createdBy: string | null;
+}
+
+export interface CreatedToken {
+  id: string;
+  name: string;
+  prefix: string;
+  token: string;
+}
+
+export function useTokens(org: string) {
+  const [tokens, setTokens] = useState<TokenRow[] | null>(null);
+  const reload = useCallback(async () => {
+    const res = await fetch(`/api/orgs/${org}/tokens`, { cache: "no-store" });
+    if (res.ok) setTokens(((await res.json()) as { tokens: TokenRow[] }).tokens);
+  }, [org]);
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+  return { tokens, reload };
+}
+
+export function TokenCreator({
+  org,
+  defaultName,
+  onCreated,
+}: {
+  org: string;
+  defaultName: string;
+  onCreated: (token: CreatedToken) => void;
+}) {
+  const [name, setName] = useState(defaultName);
+  const [busy, setBusy] = useState(false);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    const res = await fetch(`/api/orgs/${org}/tokens`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    setBusy(false);
+    const body = (await res.json()) as CreatedToken & { error?: string };
+    if (!res.ok) {
+      toast.error("Couldn't create the token", { description: body.error });
+      return;
+    }
+    onCreated(body);
+  };
+  return (
+    <form onSubmit={submit} className="flex flex-col gap-3 sm:flex-row sm:items-end">
+      <Field
+        label="Token name"
+        htmlFor="token-name"
+        hint="Where it will live, e.g. a laptop or CI."
+        className="flex-1"
+      >
+        <Input
+          id="token-name"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          required
+          maxLength={80}
+        />
+      </Field>
+      <Button type="submit" variant="primary" size="md" loading={busy} className="sm:mb-6">
+        <KeyRound aria-hidden />
+        Create token
+      </Button>
+    </form>
+  );
+}
+
+/** The plaintext token, once, with a loud reminder to copy it. */
+export function RevealedToken({ token }: { token: CreatedToken }) {
+  return (
+    <Card className="overflow-hidden shadow-[0_0_0_1px_var(--ds-amber-500)]">
+      <div className="flex items-start gap-2.5 border-b bg-amber-100 px-4 py-2.5 text-13 text-amber-1000">
+        <TriangleAlert className="mt-0.5 size-4 shrink-0 text-amber-900" aria-hidden />
+        Copy “{token.name}” now. Leash stores only a hash, so this is the only time you'll see it.
+      </div>
+      <div className="flex items-center gap-2 px-4 py-3">
+        <code className="min-w-0 flex-1 break-all font-mono text-13 text-gray-1000">
+          {token.token}
+        </code>
+        <CopyButton value={token.token} />
+      </div>
+    </Card>
+  );
+}
+
+const agents = [
+  {
+    id: "claude-code",
+    label: "Claude Code",
+    note: "Adds a PreToolUse hook to Claude Code's settings.",
+  },
+  { id: "cursor", label: "Cursor", note: "Run it once on each machine that uses Cursor's agent." },
+  {
+    id: "codex",
+    label: "Codex",
+    note: "Run it once on each machine or CI runner that uses Codex.",
+  },
+  { id: "gemini", label: "Gemini CLI", note: "Run it once on each machine that uses Gemini CLI." },
+  {
+    id: "copilot",
+    label: "Copilot CLI",
+    note: "Run it once on each machine that uses GitHub Copilot CLI.",
+  },
+  { id: "opencode", label: "OpenCode", note: "Installs the Leash plugin for OpenCode." },
+] as const;
+
+type AgentId = (typeof agents)[number]["id"];
+
+/** Per-agent one-liners, with the real token filled in when there is one. */
+export function InstallSnippets({ token }: { token?: string }) {
+  const [tool, setTool] = useState<AgentId>("claude-code");
+  const current = agents.find((a) => a.id === tool) ?? agents[0];
+  const value = token ?? "lsh_…";
+  return (
+    <div className="flex flex-col gap-3">
+      <SegmentedControl<AgentId>
+        className="max-w-full overflow-x-auto [scrollbar-width:none]"
+        label="Agent"
+        value={tool}
+        onValueChange={setTool}
+        options={agents.map((a) => ({ value: a.id, label: a.label }))}
+      />
+      <CodeBlock
+        code={`bunx leash install ${current.id} --token ${value}`}
+        highlights={token ? [] : ["lsh_…"]}
+        tone="amber"
+        caption={`${current.label} · run on each machine`}
+      />
+      <p className="text-12 text-gray-800">
+        {current.note} The same token works for every agent on the machine; agents show up as{" "}
+        <code className="text-gray-900">tool@host</code> in Live.
+      </p>
+    </div>
+  );
+}
+
+export function TokenTable({
+  tokens,
+  canManage,
+  whyNot,
+  onRevoke,
+}: {
+  tokens: TokenRow[] | null;
+  canManage: boolean;
+  whyNot: string | null;
+  onRevoke: (token: TokenRow) => void;
+}) {
+  if (!tokens) return <Skeleton className="h-40 w-full rounded-lg" />;
+  if (tokens.length === 0) {
+    return (
+      <Card>
+        <EmptyState
+          icon={<KeyRound />}
+          title="No agent tokens yet"
+          description="Create one per machine or CI runner. The hook sends it with every risky action."
+        />
+      </Card>
+    );
+  }
+  return (
+    <Card className="overflow-hidden">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Name</TableHead>
+            <TableHead>Token</TableHead>
+            <TableHead>Created by</TableHead>
+            <TableHead>Created</TableHead>
+            <TableHead>Last used</TableHead>
+            <TableHead>
+              <span className="sr-only">Actions</span>
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {tokens.map((t) => (
+            <TableRow key={t.id} className={t.revokedAt ? "opacity-55" : undefined}>
+              <TableCell className="font-medium text-gray-1000">{t.name}</TableCell>
+              <TableCell>
+                <code className="font-mono text-12 text-gray-1000">
+                  {t.prefix}
+                  <span className="text-gray-700">••••••••</span>
+                </code>
+              </TableCell>
+              <TableCell>{t.createdBy ? <Person name={t.createdBy} size="xs" /> : "–"}</TableCell>
+              <TableCell className="text-gray-900">
+                <RelativeTime date={t.createdAt} />
+              </TableCell>
+              <TableCell className="text-gray-900">
+                {t.lastUsedAt ? <RelativeTime date={t.lastUsedAt} /> : "Never"}
+              </TableCell>
+              <TableCell className="text-right">
+                {t.revokedAt ? (
+                  <span className="text-12 text-gray-800">
+                    Revoked <RelativeTime date={t.revokedAt} />
+                  </span>
+                ) : (
+                  <span
+                    title={canManage ? undefined : (whyNot ?? undefined)}
+                    className="inline-flex"
+                  >
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      disabled={!canManage}
+                      onClick={() => onRevoke(t)}
+                    >
+                      Revoke
+                    </Button>
+                  </span>
+                )}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </Card>
+  );
+}
+
+export function RevokeTokenDialog({
+  org,
+  token,
+  onClose,
+  onRevoked,
+}: {
+  org: string;
+  token: TokenRow | null;
+  onClose: () => void;
+  onRevoked: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const revoke = async () => {
+    if (!token) return;
+    setBusy(true);
+    const res = await fetch(`/api/orgs/${org}/tokens/${token.id}`, { method: "DELETE" });
+    setBusy(false);
+    if (!res.ok) {
+      toast.error("Couldn't revoke the token");
+      return;
+    }
+    toast.success(`Revoked “${token.name}”`, {
+      description: "Agents using it are refused from their next call.",
+    });
+    onRevoked();
+    onClose();
+  };
+  return (
+    <Dialog open={token !== null} onOpenChange={(o) => !o && onClose()}>
+      <DialogHeader onClose={onClose}>
+        <DialogTitle>Revoke “{token?.name}”?</DialogTitle>
+        <DialogDescription>
+          Every agent using <code className="text-13 text-gray-1000">{token?.prefix}…</code> stops
+          being able to ask Leash anything, so risky actions on those machines fail closed.
+        </DialogDescription>
+      </DialogHeader>
+      <DialogBody />
+      <DialogFooter>
+        <span />
+        <div className="flex gap-2">
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" loading={busy} onClick={revoke}>
+            Revoke token
+          </Button>
+        </div>
+      </DialogFooter>
+    </Dialog>
+  );
+}

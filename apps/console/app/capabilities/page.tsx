@@ -1,8 +1,5 @@
-import type { Metadata } from "next";
-import { CapabilitiesPage } from "@/components/capabilities-page";
+import { redirectIntoOrg } from "@/lib/server/redirect";
 
-export const metadata: Metadata = { title: "Capabilities · Leash" };
-
-export default function Page() {
-  return <CapabilitiesPage />;
+export default async function Page() {
+  return redirectIntoOrg("/capabilities");
 }

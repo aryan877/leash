@@ -1,5 +1,5 @@
-import { LivePage } from "@/components/live-page";
+import { redirectIntoOrg } from "@/lib/server/redirect";
 
-export default function Page() {
-  return <LivePage />;
+export default async function Home() {
+  return redirectIntoOrg();
 }

@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start --port 5190",
     "typecheck": "tsc -p . --noEmit",
-    "fixtures": "bun fixtures/server.ts"
+    "fixtures": "bun fixtures/server.ts",
+    "seed": "bun scripts/seed.ts"
   },
   "dependencies": {
     "@leash/core": "workspace:*",

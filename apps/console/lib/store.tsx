@@ -1,14 +1,14 @@
 "use client";
 
-import type {
-  AgentSummary,
-  Approval,
-  ApprovalAnswer,
-  Grant,
-  KillSwitch,
-  LeashEvent,
+import {
+  type AgentSummary,
+  type Approval,
+  type ApprovalAnswer,
+  type Grant,
+  KILL_SWITCH_FLAG,
+  type KillSwitch,
 } from "@leash/core";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   createContext,
   type ReactNode,
@@ -20,15 +20,23 @@ import {
   useRef,
   useState,
 } from "react";
-import { api, type CapabilityRow, type Health, parseEvent } from "./api";
-import { OPERATOR } from "./config";
-import { agentName, capabilityLabels } from "./format";
+import { toast } from "sonner";
+import {
+  type CapabilityRow,
+  type ConsoleAction,
+  type ConsoleEvent,
+  createApi,
+  type Health,
+  type LeashApi,
+  parseEvent,
+} from "./api";
+import { agentName, capabilityLabels, flagsmithChangeText, healthText } from "./format";
 
 export type StreamState = "connecting" | "live" | "offline";
 
 interface Data {
   /** Newest first. */
-  events: LeashEvent[];
+  events: ConsoleEvent[];
   /** Ids that arrived over the stream after the page loaded (they get an entrance highlight). */
   fresh: ReadonlySet<string>;
   approvals: Approval[];
@@ -39,7 +47,7 @@ interface Data {
 
 type Action =
   | { type: "load"; data: Partial<Omit<Data, "fresh">> }
-  | { type: "event"; event: LeashEvent }
+  | { type: "event"; event: ConsoleEvent }
   | { type: "approval"; approval: Approval }
   | { type: "grant"; grant: Grant }
   | { type: "kill"; kill: KillSwitch };
@@ -67,7 +75,7 @@ const grantNewer = (cur: Grant, next: Grant) => !(cur.revokedAt && !next.revoked
 
 const MAX_EVENTS = 1000;
 
-function mergeEvents(current: LeashEvent[], incoming: LeashEvent[]) {
+function mergeEvents(current: ConsoleEvent[], incoming: ConsoleEvent[]) {
   const seen = new Map(current.map((e) => [e.id, e]));
   for (const e of incoming) seen.set(e.id, e);
   return [...seen.values()].sort(byAt).slice(0, MAX_EVENTS);
@@ -96,6 +104,20 @@ function reducer(state: Data, action: Action): Data {
         next.approvals = upsert(state.approvals, e.approval, approvalNewer);
       if (e.type === "grant") next.grants = upsert(state.grants, e.grant, grantNewer);
       if (e.type === "kill") next.kill = e.kill;
+      // Flipped in the Flagsmith dashboard: react now, the next /v1/kill poll confirms it.
+      if (
+        e.type === "flagsmith" &&
+        e.change.feature === KILL_SWITCH_FLAG &&
+        !e.change.identity &&
+        e.change.enabled !== undefined &&
+        time(e.at) >= time(state.kill?.changedAt ?? "")
+      ) {
+        next.kill = {
+          on: e.change.enabled,
+          changedAt: e.at,
+          reason: e.change.enabled ? state.kill?.reason : undefined,
+        };
+      }
       return next;
     }
     case "approval":
@@ -108,10 +130,10 @@ function reducer(state: Data, action: Action): Data {
 }
 
 export interface Toast {
-  id: number;
   title: string;
   description?: string;
   tone: "default" | "success" | "error" | "warning";
+  /** Org-relative path, e.g. "/approvals". */
   href?: string;
 }
 
@@ -128,9 +150,11 @@ interface Leash extends Data {
   revoke: (grant: Grant) => Promise<boolean>;
   setKill: (on: boolean, reason?: string) => Promise<boolean>;
   reload: () => Promise<void>;
-  toasts: Toast[];
-  notify: (toast: Omit<Toast, "id">) => void;
-  dismiss: (id: number) => void;
+  notify: (toast: Toast) => void;
+  /** Gateway client for this organisation (through the BFF unless DIRECT). */
+  api: LeashApi;
+  /** Human actions the console recorded itself, newest first (legacy gateway). */
+  actions: ConsoleAction[];
 }
 
 const LeashContext = createContext<Leash | null>(null);
@@ -152,7 +176,16 @@ const initial: Data = {
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-export function LeashProvider({ children }: { children: ReactNode }) {
+export function LeashProvider({ org, children }: { org: string; children: ReactNode }) {
+  const api = useMemo(() => createApi(org), [org]);
+  const router = useRouter();
+  const [actions, setActions] = useState<ConsoleAction[]>([]);
+  const refreshActions = useCallback(() => {
+    api
+      .actions()
+      .then(setActions)
+      .catch(() => {});
+  }, [api]);
   const [data, dispatch] = useReducer(reducer, initial);
   const [ready, setReady] = useState(false);
   const [health, setHealth] = useState<Leash["health"]>(null);
@@ -160,18 +193,23 @@ export function LeashProvider({ children }: { children: ReactNode }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [catalogue, setCatalogue] = useState<CapabilityRow[]>([]);
   const [flagsmithUrl, setFlagsmithUrl] = useState<string | null>(null);
-  const [toasts, setToasts] = useState<Toast[]>([]);
-  const toastId = useRef(0);
   const agentsTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
-  const dismiss = useCallback((id: number) => setToasts((t) => t.filter((x) => x.id !== id)), []);
   const notify = useCallback(
-    (toast: Omit<Toast, "id">) => {
-      const id = ++toastId.current;
-      setToasts((t) => [...t.slice(-3), { ...toast, id }]);
-      setTimeout(() => dismiss(id), toast.tone === "error" ? 7000 : 4500);
+    (t: Toast) => {
+      const options = {
+        description: t.description,
+        duration: t.tone === "error" ? 7000 : 4500,
+        action: t.href
+          ? { label: "Review", onClick: () => router.push(`/${org}${t.href}`) }
+          : undefined,
+      };
+      if (t.tone === "success") toast.success(t.title, options);
+      else if (t.tone === "error") toast.error(t.title, options);
+      else if (t.tone === "warning") toast.warning(t.title, options);
+      else toast(t.title, options);
     },
-    [dismiss],
+    [router, org],
   );
 
   const reload = useCallback(async () => {
@@ -205,7 +243,8 @@ export function LeashProvider({ children }: { children: ReactNode }) {
     );
     setLoadError(failed?.status === "rejected" ? message(failed.reason) : null);
     setReady(true);
-  }, []);
+    refreshActions();
+  }, [api, refreshActions]);
 
   const refreshAgents = useCallback(() => {
     clearTimeout(agentsTimer.current);
@@ -215,7 +254,21 @@ export function LeashProvider({ children }: { children: ReactNode }) {
         .then((agents) => dispatch({ type: "load", data: { agents } }))
         .catch(() => {});
     }, 500);
-  }, []);
+  }, [api]);
+
+  const catalogueTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const refreshCatalogue = useCallback(() => {
+    clearTimeout(catalogueTimer.current);
+    catalogueTimer.current = setTimeout(() => {
+      api
+        .capabilities()
+        .then((c) => {
+          setCatalogue(c.capabilities);
+          setFlagsmithUrl(c.flagsmithUrl);
+        })
+        .catch(() => {});
+    }, 800);
+  }, [api]);
 
   // Initial load, then health + kill switch every 5 s (the switch can be flipped in Flagsmith).
   useEffect(() => {
@@ -237,7 +290,7 @@ export function LeashProvider({ children }: { children: ReactNode }) {
       clearInterval(t);
       clearInterval(a);
     };
-  }, [reload, refreshAgents]);
+  }, [api, reload, refreshAgents]);
 
   // Live stream. Accepts unnamed `data:` messages and named ones (`event: decision`, …).
   useEffect(() => {
@@ -257,6 +310,26 @@ export function LeashProvider({ children }: { children: ReactNode }) {
       if (!event) return;
       dispatch({ type: "event", event });
       if (event.type !== "approval") refreshAgents();
+      if (event.type === "flagsmith") {
+        refreshCatalogue();
+        if (event.change.feature === KILL_SWITCH_FLAG && !event.change.identity) {
+          notify({
+            tone: event.change.enabled ? "error" : "success",
+            title: flagsmithChangeText(event.change),
+            description: event.change.enabled
+              ? "Every risky action from every agent is refused."
+              : "Agents are back on their normal rules.",
+          });
+        }
+      }
+      if (event.type === "health" && event.health.status === "unhealthy") {
+        notify({
+          tone: "warning",
+          title: `${event.health.feature} marked unhealthy`,
+          description: healthText(event.health),
+          href: "/audit",
+        });
+      }
       if (event.type === "approval" && event.approval.status === "pending") {
         notify({
           tone: "warning",
@@ -284,7 +357,7 @@ export function LeashProvider({ children }: { children: ReactNode }) {
         } else setStream("connecting");
       };
       es.onmessage = onMessage;
-      for (const name of ["decision", "approval", "grant", "kill"]) {
+      for (const name of ["decision", "approval", "grant", "kill", "flagsmith", "health"]) {
         es.addEventListener(name, onMessage as EventListener);
       }
     };
@@ -294,12 +367,12 @@ export function LeashProvider({ children }: { children: ReactNode }) {
       clearTimeout(retry);
       es?.close();
     };
-  }, [notify, refreshAgents, reload]);
+  }, [api, notify, refreshAgents, refreshCatalogue, reload]);
 
   const answer = useCallback<Leash["answer"]>(
     async (approval, a) => {
       try {
-        const updated = await api.answer(approval.id, { ...a, by: OPERATOR });
+        const updated = await api.answer(approval.id, a);
         dispatch({ type: "approval", approval: updated });
         const who = agentName(approval.agent.id).name;
         notify(
@@ -312,13 +385,14 @@ export function LeashProvider({ children }: { children: ReactNode }) {
             : { tone: "default", title: "Denied", description: `${who} was told no.` },
         );
         refreshAgents();
+        refreshActions();
         return true;
       } catch (err) {
         notify({ tone: "error", title: "Couldn't answer the request", description: message(err) });
         return false;
       }
     },
-    [notify, refreshAgents],
+    [api, notify, refreshAgents, refreshActions],
   );
 
   const revoke = useCallback<Leash["revoke"]>(
@@ -331,13 +405,14 @@ export function LeashProvider({ children }: { children: ReactNode }) {
           description: `${grant.capability} is off again for ${grant.agentId}.`,
         });
         refreshAgents();
+        refreshActions();
         return true;
       } catch (err) {
         notify({ tone: "error", title: "Couldn't revoke the grant", description: message(err) });
         return false;
       }
     },
-    [notify, refreshAgents],
+    [api, notify, refreshAgents, refreshActions],
   );
 
   const setKill = useCallback<Leash["setKill"]>(
@@ -345,6 +420,7 @@ export function LeashProvider({ children }: { children: ReactNode }) {
       try {
         dispatch({ type: "kill", kill: await api.setKill(on, reason) });
         refreshAgents();
+        refreshActions();
         return true;
       } catch (err) {
         notify({
@@ -355,7 +431,7 @@ export function LeashProvider({ children }: { children: ReactNode }) {
         return false;
       }
     },
-    [notify, refreshAgents],
+    [api, notify, refreshAgents, refreshActions],
   );
 
   const pending = useMemo(
@@ -384,9 +460,9 @@ export function LeashProvider({ children }: { children: ReactNode }) {
     revoke,
     setKill,
     reload,
-    toasts,
     notify,
-    dismiss,
+    api,
+    actions,
   };
 
   return <LeashContext.Provider value={value}>{children}</LeashContext.Provider>;
