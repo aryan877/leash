@@ -1,14 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { evaluate, failClosed } from "../src/decide";
 import { createGatewayClient } from "../src/gateway-client";
-import { claudeCodeOutput, runClaudeCodeHook, runOpenCodeHook } from "../src/hook";
+import { agents } from "../src/agents";
+import { runHook } from "../src/hook";
 import { bashPayload, critical, decision, deps, high, json, mockFetch, refused } from "./helpers";
 
 const parse = (stdout: string) => JSON.parse(stdout).hookSpecificOutput;
 
 describe("Claude Code output mapping", () => {
   test("pass prints nothing and exits 0, so Claude's own permission flow applies", () => {
-    expect(claudeCodeOutput({ outcome: "pass", findings: [] })).toEqual({
+    expect(agents["claude-code"].output({ outcome: "pass", findings: [] })).toEqual({
       stdout: "",
       stderr: "",
       exitCode: 0,
@@ -17,7 +18,7 @@ describe("Claude Code output mapping", () => {
 
   test("deny / ask / allow map to permissionDecision with the reason", () => {
     for (const outcome of ["deny", "ask", "allow"] as const) {
-      const out = claudeCodeOutput({
+      const out = agents["claude-code"].output({
         outcome,
         findings: [critical],
         reason: "because",
@@ -37,14 +38,14 @@ describe("Claude Code output mapping", () => {
 describe("leash hook claude-code", () => {
   test("ordinary work: no findings → silent allow with no network call", async () => {
     const { fetch, calls } = mockFetch(() => json({}));
-    const result = await runClaudeCodeHook(bashPayload("ls -la"), deps({ fetch }));
+    const result = await runHook("claude-code", bashPayload("ls -la"), deps({ fetch }));
     expect(result).toEqual({ stdout: "", stderr: "", exitCode: 0 });
     expect(calls).toHaveLength(0);
   });
 
   test("risky: POSTs /v1/decide with bearer token, wait:true, agent identity and findings", async () => {
     const { fetch, calls } = mockFetch(() => json(decision("deny")));
-    const result = await runClaudeCodeHook(
+    const result = await runHook("claude-code", 
       bashPayload('npx prisma migrate diff --shadow-database-url "$PROD_DATABASE_URL"'),
       deps({ fetch, findings: [critical] }),
     );
@@ -79,7 +80,7 @@ describe("leash hook claude-code", () => {
       json(decision("allow", { reason: "granted for 10 min", grantId: "grt_1" })),
     );
     const hso = parse(
-      (await runClaudeCodeHook(bashPayload("psql"), deps({ fetch, findings: [high] }))).stdout,
+      (await runHook("claude-code", bashPayload("psql"), deps({ fetch, findings: [high] }))).stdout,
     );
     expect(hso.permissionDecision).toBe("allow");
     expect(hso.permissionDecisionReason).toContain("grant grt_1");
@@ -90,7 +91,7 @@ describe("leash hook claude-code", () => {
       json(decision("deny", { killSwitch: true, reason: "leash_kill_switch is ON" })),
     );
     const hso = parse(
-      (await runClaudeCodeHook(bashPayload("x"), deps({ fetch, findings: [high] }))).stdout,
+      (await runHook("claude-code", bashPayload("x"), deps({ fetch, findings: [high] }))).stdout,
     );
     expect(hso.permissionDecision).toBe("deny");
     expect(hso.permissionDecisionReason).toContain("kill switch is on");
@@ -101,7 +102,7 @@ describe("leash hook claude-code", () => {
       json(decision("ask", { approvalId: "apr_9", reason: "no one answered" })),
     );
     const crit = parse(
-      (await runClaudeCodeHook(bashPayload("x"), deps({ fetch, findings: [critical] }))).stdout,
+      (await runHook("claude-code", bashPayload("x"), deps({ fetch, findings: [critical] }))).stdout,
     );
     expect(crit.permissionDecision).toBe("deny");
     expect(crit.permissionDecisionReason).toContain("apr_9");
@@ -109,13 +110,13 @@ describe("leash hook claude-code", () => {
       json(decision("ask", { findings: [high], approvalId: "apr_9", reason: "no one answered" })),
     );
     const hi = parse(
-      (await runClaudeCodeHook(bashPayload("x"), deps({ fetch: fetch2, findings: [high] }))).stdout,
+      (await runHook("claude-code", bashPayload("x"), deps({ fetch: fetch2, findings: [high] }))).stdout,
     );
     expect(hi.permissionDecision).toBe("ask");
   });
 
   test("unparseable stdin blocks with exit 2 and a stderr reason", async () => {
-    const result = await runClaudeCodeHook("not json", deps());
+    const result = await runHook("claude-code", "not json", deps());
     expect(result.exitCode).toBe(2);
     expect(result.stderr).toContain("Leash");
   });
@@ -126,7 +127,7 @@ describe("leash hook claude-code", () => {
       tool_name: "Bash",
       tool_input: { command: "x" },
     });
-    expect(await runClaudeCodeHook(payload, deps({ findings: [critical] }))).toEqual({
+    expect(await runHook("claude-code", payload, deps({ findings: [critical] }))).toEqual({
       stdout: "",
       stderr: "",
       exitCode: 0,
@@ -138,7 +139,7 @@ describe("fail closed", () => {
   test("gateway unreachable: critical → deny with a clear reason", async () => {
     const hso = parse(
       (
-        await runClaudeCodeHook(
+        await runHook("claude-code", 
           bashPayload("x"),
           deps({ fetch: refused, findings: [critical, high] }),
         )
@@ -153,7 +154,7 @@ describe("fail closed", () => {
 
   test("gateway unreachable: high only → ask (Claude Code's own prompt)", async () => {
     const hso = parse(
-      (await runClaudeCodeHook(bashPayload("x"), deps({ fetch: refused, findings: [high] })))
+      (await runHook("claude-code", bashPayload("x"), deps({ fetch: refused, findings: [high] })))
         .stdout,
     );
     expect(hso.permissionDecision).toBe("ask");
@@ -169,7 +170,7 @@ describe("fail closed", () => {
     for (const respond of responses) {
       const { fetch } = mockFetch(respond);
       const hso = parse(
-        (await runClaudeCodeHook(bashPayload("x"), deps({ fetch, findings: [critical] }))).stdout,
+        (await runHook("claude-code", bashPayload("x"), deps({ fetch, findings: [critical] }))).stdout,
       );
       expect(hso.permissionDecision).toBe("deny");
     }
@@ -199,7 +200,7 @@ describe("fail closed", () => {
   });
 
   test("a classify() crash asks a human instead of guessing", async () => {
-    const result = await runClaudeCodeHook(
+    const result = await runHook("claude-code", 
       bashPayload("x"),
       deps({
         classify: () => {
@@ -230,7 +231,7 @@ describe("leash hook opencode", () => {
 
   test("pass → {outcome: pass} without a network call", async () => {
     const { fetch, calls } = mockFetch(() => json({}));
-    const out = await runOpenCodeHook(ocPayload, deps({ fetch }));
+    const out = await runHook("opencode", ocPayload, deps({ fetch }));
     expect(JSON.parse(out.stdout)).toEqual({ outcome: "pass" });
     expect(calls).toHaveLength(0);
   });
@@ -238,7 +239,7 @@ describe("leash hook opencode", () => {
   test("deny carries the reason and capabilities; agent tool is opencode", async () => {
     const { fetch, calls } = mockFetch(() => json(decision("deny", { findings: [high] })));
     const out = JSON.parse(
-      (await runOpenCodeHook(ocPayload, deps({ fetch, findings: [high] }))).stdout,
+      (await runHook("opencode", ocPayload, deps({ fetch, findings: [high] }))).stdout,
     );
     expect(out.outcome).toBe("deny");
     expect(out.capabilities).toEqual(["secrets_read"]);
@@ -247,6 +248,6 @@ describe("leash hook opencode", () => {
   });
 
   test("unreadable payload → deny", async () => {
-    expect(JSON.parse((await runOpenCodeHook("{", deps())).stdout).outcome).toBe("deny");
+    expect(JSON.parse((await runHook("opencode", "{", deps())).stdout).outcome).toBe("deny");
   });
 });

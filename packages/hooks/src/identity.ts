@@ -48,6 +48,8 @@ function repoName(cwd: string, git: GitRunner): string {
 
 export interface ResolveAgentOptions {
   tool: AgentTool;
+  /** Identity prefix when it differs from the tool, e.g. "gemini-cli" for tool "other". */
+  idPrefix?: string;
   cwd: string;
   sessionId?: string;
   config: Pick<LeashConfig, "agentId" | "agentTool" | "owner" | "repo">;
@@ -57,7 +59,8 @@ export interface ResolveAgentOptions {
 }
 
 /**
- * The Flagsmith identity for this agent: `<tool>@<short hostname>` unless LEASH_AGENT_ID is set.
+ * The Flagsmith identity for this agent: `<tool>@<short hostname>` (or `<idPrefix>@…`) unless
+ * LEASH_AGENT_ID is set.
  * Owner comes from `git config user.name` (else $USER); repo from the origin remote (else the
  * folder name).
  */
@@ -65,7 +68,8 @@ export function resolveAgent(options: ResolveAgentOptions): AgentRef {
   const env = options.env ?? process.env;
   const git = options.git ?? runGit;
   const tool = options.config.agentTool ?? options.tool;
-  const id = options.config.agentId ?? `${tool}@${shortHostname(options.host)}`;
+  const prefix = options.config.agentTool ? tool : (options.idPrefix ?? tool);
+  const id = options.config.agentId ?? `${prefix}@${shortHostname(options.host)}`;
   const owner =
     options.config.owner ?? git(["config", "user.name"], options.cwd) ?? env.USER ?? env.USERNAME;
   const repo = options.config.repo ?? repoName(options.cwd, git);

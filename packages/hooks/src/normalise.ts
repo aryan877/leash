@@ -211,3 +211,256 @@ export function fromOpenCode(
     ...(payload.sessionID ? { sessionId: payload.sessionID } : {}),
   };
 }
+
+const done = (action: ActionInput | null, cwd: string, sessionId?: string): NormalisedCall | null =>
+  action ? { action: compact(action), cwd, ...(sessionId ? { sessionId } : {}) } : null;
+
+/** A JSON value that may arrive as a JSON string (Cursor MCP params, Copilot toolArgs). */
+const objectish = z.preprocess((value) => {
+  if (typeof value !== "string") return value ?? {};
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : { value };
+  } catch {
+    return { value };
+  }
+}, Input);
+
+/**
+ * Codex PreToolUse (https://learn.chatgpt.com/codex/hooks#pretooluse). Same envelope as Claude
+ * Code; `Bash` and `apply_patch` put their text in `tool_input.command`.
+ */
+export const CodexPayloadSchema = z
+  .object({
+    session_id: z.string().optional(),
+    turn_id: z.string().optional(),
+    cwd: z.string().optional(),
+    hook_event_name: z.string().optional(),
+    tool_name: z.string().min(1),
+    tool_input: objectish.default({}),
+    tool_use_id: z.string().optional(),
+  })
+  .loose();
+export type CodexPayload = z.infer<typeof CodexPayloadSchema>;
+
+/** Codex sometimes hands over argv (`["bash", "-lc", "…"]`) instead of a command line. */
+function commandText(value: unknown): string | undefined {
+  if (typeof value === "string") return str(value);
+  if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) return undefined;
+  const argv = value as string[];
+  const shell = /(^|\/)(ba|z|da)?sh$/.test(argv[0] ?? "") && /^-l?c$/.test(argv[1] ?? "");
+  return str(shell ? argv.slice(2).join(" ") : argv.join(" "));
+}
+
+export function fromCodex(payload: CodexPayload, fallbackCwd = process.cwd()): NormalisedCall | null {
+  const cwd = payload.cwd ?? fallbackCwd;
+  const input = payload.tool_input;
+  const toolName = payload.tool_name;
+  const base = { toolName, input, cwd };
+  let action: ActionInput | null = null;
+  if (toolName === "Bash") {
+    const command = commandText(input.command);
+    if (command) action = { ...base, kind: "shell", command };
+  } else if (toolName === "apply_patch") {
+    const first = patchPaths(commandText(input.command) ?? str(input.input))[0];
+    action = { ...base, kind: "file_write", path: absolute(cwd, first) };
+  } else if (toolName.startsWith("mcp__")) {
+    action = { ...base, kind: "mcp", ...mcpFields(input) };
+  }
+  return done(action, cwd, payload.session_id);
+}
+
+/** Gemini CLI BeforeTool (https://geminicli.com/docs/hooks/reference/#beforetool). */
+export const GeminiPayloadSchema = z
+  .object({
+    session_id: z.string().optional(),
+    cwd: z.string().optional(),
+    hook_event_name: z.string().optional(),
+    tool_name: z.string().min(1),
+    tool_input: objectish.default({}),
+  })
+  .loose();
+export type GeminiPayload = z.infer<typeof GeminiPayloadSchema>;
+
+const firstUrl = (text: string | undefined) => text?.match(/https?:\/\/[^\s"'<>)]+/)?.[0];
+const firstString = (value: unknown) =>
+  Array.isArray(value) ? value.find((v): v is string => typeof v === "string") : str(value);
+
+/** Tool argument keys from https://geminicli.com/docs/reference/tools#tool-argument-keys. */
+export function fromGemini(payload: GeminiPayload, fallbackCwd = process.cwd()): NormalisedCall | null {
+  const root = payload.cwd ?? fallbackCwd;
+  const input = payload.tool_input;
+  const toolName = payload.tool_name;
+  const dir = absolute(root, str(input.dir_path)) ?? root;
+  const base = { toolName, input, cwd: root };
+  let action: ActionInput | null = null;
+  switch (toolName) {
+    case "run_shell_command": {
+      const command = str(input.command);
+      if (command) action = { ...base, cwd: dir, kind: "shell", command };
+      break;
+    }
+    case "read_file":
+      action = { ...base, kind: "file_read", path: absolute(root, str(input.file_path)) };
+      break;
+    case "read_many_files":
+      action = { ...base, kind: "file_read", path: under(root, firstString(input.include)) };
+      break;
+    case "list_directory":
+      action = { ...base, kind: "file_read", path: dir };
+      break;
+    case "glob":
+      action = { ...base, kind: "file_read", path: under(dir, str(input.pattern)) };
+      break;
+    case "grep_search":
+    case "search_file_content":
+      action = { ...base, kind: "file_read", path: under(dir, str(input.include_pattern)) };
+      break;
+    case "write_file":
+    case "replace":
+      action = { ...base, kind: "file_write", path: absolute(root, str(input.file_path)) };
+      break;
+    case "web_fetch":
+      action = { ...base, kind: "http", url: firstUrl(str(input.prompt)), method: "GET" };
+      break;
+    default:
+      if (toolName.startsWith("mcp_")) action = { ...base, kind: "mcp", ...mcpFields(input) };
+  }
+  return done(action, action?.cwd ?? root, payload.session_id);
+}
+
+/**
+ * GitHub Copilot CLI preToolUse (https://docs.github.com/en/copilot/reference/hooks-reference).
+ * The native camelCase payload (`toolName`, `toolArgs`), or the VS Code compatible snake_case one
+ * when a hook is configured as `PreToolUse`.
+ */
+export const CopilotPayloadSchema = z
+  .object({
+    sessionId: z.string().optional(),
+    toolName: z.string().min(1).optional(),
+    toolArgs: objectish.optional(),
+    session_id: z.string().optional(),
+    tool_name: z.string().min(1).optional(),
+    tool_input: objectish.optional(),
+    hook_event_name: z.string().optional(),
+    cwd: z.string().optional(),
+  })
+  .loose()
+  .refine((p) => p.toolName ?? p.tool_name, { message: "toolName (or tool_name) is required" });
+export type CopilotPayload = z.infer<typeof CopilotPayloadSchema>;
+
+const COPILOT_UNGOVERNED = new Set([
+  "task",
+  "ask_user",
+  "update_todo",
+  "web_search",
+  "report_intent",
+  "Agent",
+  "AskUserQuestion",
+  "TodoWrite",
+  "WebSearch",
+]);
+
+export function fromCopilot(payload: CopilotPayload, fallbackCwd = process.cwd()): NormalisedCall | null {
+  const toolName = payload.toolName ?? payload.tool_name ?? "";
+  const input = payload.toolArgs ?? payload.tool_input ?? {};
+  const sessionId = payload.sessionId ?? payload.session_id;
+  const cwd = payload.cwd ?? fallbackCwd;
+  const base = { toolName, input, cwd };
+  const path = absolute(cwd, str(input.path) ?? str(input.file_path) ?? str(input.filePath));
+  let action: ActionInput | null = null;
+  switch (toolName) {
+    case "bash":
+    case "powershell":
+    case "Bash": {
+      const command = str(input.command);
+      if (command) action = { ...base, kind: "shell", command };
+      break;
+    }
+    case "view":
+    case "Read":
+      action = { ...base, kind: "file_read", path };
+      break;
+    case "glob":
+    case "Glob":
+      action = { ...base, kind: "file_read", path: under(path ?? cwd, str(input.pattern)) };
+      break;
+    case "grep":
+    case "rg":
+    case "Grep":
+      action = { ...base, kind: "file_read", path: under(path ?? cwd, str(input.glob)) };
+      break;
+    case "create":
+    case "edit":
+    case "str_replace_editor":
+    case "Write":
+    case "Edit":
+      action = { ...base, kind: "file_write", path };
+      break;
+    case "apply_patch": {
+      const first = patchPaths(str(input.input) ?? str(input.patch) ?? str(input.value))[0];
+      action = { ...base, kind: "file_write", path: absolute(cwd, first) ?? path };
+      break;
+    }
+    case "web_fetch":
+    case "WebFetch":
+      action = { ...base, kind: "http", url: str(input.url), method: "GET" };
+      break;
+    default:
+      // Anything else is an MCP or extension tool; classify() judges it by name and arguments.
+      if (!COPILOT_UNGOVERNED.has(toolName)) action = { ...base, kind: "mcp", ...mcpFields(input) };
+  }
+  return done(action, cwd, sessionId);
+}
+
+/**
+ * Cursor hooks (https://cursor.com/docs/agent/hooks). Leash registers one command for
+ * `beforeShellExecution`, `beforeMCPExecution`, `beforeReadFile` and `preToolUse` (Write|Delete);
+ * `hook_event_name` says which one fired.
+ */
+export const CursorPayloadSchema = z
+  .object({
+    hook_event_name: z.string().min(1),
+    conversation_id: z.string().optional(),
+    workspace_roots: z.array(z.string()).optional(),
+    cwd: z.string().optional(),
+    command: z.string().optional(),
+    tool_name: z.string().optional(),
+    tool_input: objectish.optional(),
+    mcp_server_name: z.string().optional(),
+    file_path: z.string().optional(),
+  })
+  .loose();
+export type CursorPayload = z.infer<typeof CursorPayloadSchema>;
+
+export function fromCursor(payload: CursorPayload, fallbackCwd = process.cwd()): NormalisedCall | null {
+  const cwd = payload.cwd ?? payload.workspace_roots?.[0] ?? fallbackCwd;
+  const input = payload.tool_input ?? {};
+  let action: ActionInput | null = null;
+  switch (payload.hook_event_name) {
+    case "beforeShellExecution":
+      if (payload.command) {
+        action = { kind: "shell", toolName: "Shell", command: payload.command, cwd, input: { command: payload.command } };
+      }
+      break;
+    case "beforeMCPExecution": {
+      const toolName = `mcp__${payload.mcp_server_name ?? "unknown"}__${payload.tool_name ?? "unknown"}`;
+      action = { kind: "mcp", toolName, cwd, input, ...mcpFields(input) };
+      break;
+    }
+    case "beforeReadFile":
+      // The payload carries the file's contents: never forward them to the gateway.
+      action = { kind: "file_read", toolName: "Read", path: payload.file_path, cwd, input: { file_path: payload.file_path } };
+      break;
+    case "preToolUse": {
+      const toolName = payload.tool_name ?? "";
+      const path = absolute(cwd, str(input.file_path) ?? str(input.path) ?? str(input.target_file));
+      if (toolName === "Write" || toolName === "Delete") action = { kind: "file_write", toolName, path, cwd, input };
+      else if (toolName === "Shell" && str(input.command)) {
+        action = { kind: "shell", toolName, command: str(input.command), cwd: str(input.working_directory) ?? cwd, input };
+      }
+      break;
+    }
+  }
+  return done(action, action?.cwd ?? cwd, payload.conversation_id);
+}

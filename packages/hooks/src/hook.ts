@@ -1,23 +1,10 @@
 import { appendFileSync } from "node:fs";
-import type { AgentTool } from "@leash/core";
+import { type AgentAdapter, agents, type HookName, type HookResult } from "./agents";
 import { type LeashConfig, loadConfig } from "./config";
 import { type Classifier, evaluate, type Verdict } from "./decide";
 import { createGatewayClient, type FetchLike } from "./gateway-client";
 import { type GitRunner, resolveAgent } from "./identity";
-import {
-  ClaudeCodePayloadSchema,
-  fromClaudeCode,
-  fromOpenCode,
-  type NormalisedCall,
-  OpenCodePayloadSchema,
-} from "./normalise";
-
-/** What the CLI prints and exits with. */
-export interface HookResult {
-  stdout: string;
-  stderr: string;
-  exitCode: number;
-}
+import type { NormalisedCall } from "./normalise";
 
 /** Injection points for tests; production uses the real environment. */
 export interface HookDeps {
@@ -31,7 +18,7 @@ export interface HookDeps {
 
 export async function decideCall(
   call: NormalisedCall,
-  tool: AgentTool,
+  agent: Pick<AgentAdapter, "tool" | "idPrefix">,
   deps: HookDeps = {},
 ): Promise<Verdict> {
   const env = deps.env ?? process.env;
@@ -44,10 +31,12 @@ export async function decideCall(
   return evaluate(call.action, {
     client,
     classify: deps.classify,
+    // The gateway holds the request until a human answers; give it the full approval window.
     timeoutMs: (config.approvalTimeoutSeconds + 5) * 1000,
     agent: () =>
       resolveAgent({
-        tool,
+        tool: agent.tool,
+        idPrefix: agent.idPrefix,
         cwd: call.cwd,
         sessionId: call.sessionId,
         config,
@@ -58,19 +47,29 @@ export async function decideCall(
   });
 }
 
+/** For agents with no prompt of their own, an unanswered "ask" can only become a deny. */
+export function withoutAsk(verdict: Verdict, label: string): Verdict {
+  if (verdict.outcome !== "ask") return verdict;
+  return {
+    ...verdict,
+    outcome: "deny",
+    reason: `${verdict.reason}\n${label} can't show an approval prompt for this, so Leash blocked it. A human can approve it in the Leash console; then retry.`,
+  };
+}
+
 /** Appends `{payload, verdict}` to $LEASH_HOOK_LOG, for recording real payloads. Never throws. */
-function record(
-  env: Record<string, string | undefined>,
-  hook: string,
-  payload: unknown,
-  verdict: unknown,
-) {
+function record(env: Record<string, string | undefined>, hook: string, payload: unknown, verdict: unknown) {
   const file = env.LEASH_HOOK_LOG;
   if (!file) return;
+  // Cursor's beforeReadFile sends the whole file; don't copy secrets into a log.
+  const redacted =
+    payload && typeof payload === "object" && "content" in payload
+      ? { ...(payload as Record<string, unknown>), content: "[redacted]" }
+      : payload;
   try {
     appendFileSync(
       file,
-      `${JSON.stringify({ at: new Date().toISOString(), hook, payload, verdict })}\n`,
+      `${JSON.stringify({ at: new Date().toISOString(), hook, payload: redacted, verdict })}\n`,
     );
   } catch {
     // Logging must never change a decision.
@@ -85,83 +84,25 @@ function parseJson(stdin: string): unknown {
   }
 }
 
-/** Maps a Verdict to Claude Code's PreToolUse output (https://code.claude.com/docs/en/hooks#pretooluse-decision-control). */
-export function claudeCodeOutput(verdict: Verdict): HookResult {
-  if (verdict.outcome === "pass") return { stdout: "", stderr: "", exitCode: 0 };
-  const output = {
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      permissionDecision: verdict.outcome,
-      // deny: Claude reads this. ask: shown to the human in the permission prompt.
-      permissionDecisionReason: verdict.reason,
-      // allow: the reason only reaches the debug log, so tell Claude via additionalContext.
-      ...(verdict.outcome === "allow" ? { additionalContext: verdict.reason } : {}),
-    },
-  };
-  return { stdout: JSON.stringify(output), stderr: "", exitCode: 0 };
-}
-
-/** `leash hook claude-code`: PreToolUse JSON on stdin → decision JSON on stdout. */
-export async function runClaudeCodeHook(stdin: string, deps: HookDeps = {}): Promise<HookResult> {
+/**
+ * `leash hook <agent>`: the agent's hook payload on stdin → its decision format on stdout. Every
+ * agent shares one path: normalise, classify locally (no network for ordinary work), ask the
+ * gateway and wait for a human if needed, fail closed if the gateway can't answer.
+ */
+export async function runHook(name: HookName, stdin: string, deps: HookDeps = {}): Promise<HookResult> {
+  const agent = agents[name];
   const env = deps.env ?? process.env;
-  const parsed = ClaudeCodePayloadSchema.safeParse(parseJson(stdin));
-  if (!parsed.success) {
-    // Exit 2 blocks the call and hands stderr to Claude. We can't check what we can't read.
-    return {
-      stdout: "",
-      stderr:
-        "Leash could not read the PreToolUse payload, so it blocked this call. Check the Leash hook install.",
-      exitCode: 2,
-    };
+  const payload = parseJson(stdin);
+  const parsed = agent.parse(payload);
+  if (!parsed.ok) {
+    return agent.unreadable(
+      `Leash could not read the ${agent.label} hook payload, so it blocked this call. Check the Leash hook install.`,
+    );
   }
-  const payload = parsed.data;
-  if (payload.hook_event_name && payload.hook_event_name !== "PreToolUse") {
-    return { stdout: "", stderr: "", exitCode: 0 };
-  }
-  const call = fromClaudeCode(payload);
-  const verdict: Verdict = call
-    ? await decideCall(call, "claude-code", deps)
+  let verdict: Verdict = parsed.call
+    ? await decideCall(parsed.call, agent, deps)
     : { outcome: "pass", findings: [] };
-  record(env, "claude-code", payload, verdict);
-  return claudeCodeOutput(verdict);
-}
-
-/** The JSON `leash hook opencode` prints for the OpenCode plugin. */
-export interface OpenCodeVerdict {
-  outcome: Verdict["outcome"];
-  reason?: string;
-  capabilities?: string[];
-}
-
-export function openCodeOutput(verdict: Verdict): HookResult {
-  const body: OpenCodeVerdict =
-    verdict.outcome === "pass"
-      ? { outcome: "pass" }
-      : {
-          outcome: verdict.outcome,
-          reason: verdict.reason,
-          capabilities: [...new Set(verdict.findings.map((f) => f.capability))],
-        };
-  return { stdout: JSON.stringify(body), stderr: "", exitCode: 0 };
-}
-
-/** `leash hook opencode`: the plugin's payload on stdin → OpenCodeVerdict on stdout. */
-export async function runOpenCodeHook(stdin: string, deps: HookDeps = {}): Promise<HookResult> {
-  const env = deps.env ?? process.env;
-  const parsed = OpenCodePayloadSchema.safeParse(parseJson(stdin));
-  if (!parsed.success) {
-    return openCodeOutput({
-      outcome: "deny",
-      findings: [],
-      source: "fail-closed",
-      reason:
-        "Leash could not read the OpenCode tool call, so it blocked it. Check the Leash plugin install.",
-    });
-  }
-  const call = fromOpenCode(parsed.data);
-  const verdict: Verdict = call
-    ? await decideCall(call, "opencode", deps)
-    : { outcome: "pass", findings: [] };
-  record(env, "opencode", parsed.data, verdict);
-  return openCodeOutput(verdict);
+  if (!agent.canAsk(parsed.event)) verdict = withoutAsk(verdict, agent.label);
+  if (parsed.call) record(env, name, payload, verdict);
+  return agent.output(verdict, parsed.event);
 }

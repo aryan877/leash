@@ -45,8 +45,8 @@ const ENV_KEYS: Record<string, keyof FileConfig> = {
   LEASH_REPO: "repo",
 };
 
-/** Parses KEY=VALUE lines (dotenv style). Only LEASH_* keys are kept. */
-export function parseEnvFile(text: string): Record<string, string> {
+/** Parses KEY=VALUE lines (dotenv style), keeping only keys with `prefix`. */
+export function parseEnvFile(text: string, prefix = "LEASH_"): Record<string, string> {
   const out: Record<string, string> = {};
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim().replace(/^export\s+/, "");
@@ -54,7 +54,7 @@ export function parseEnvFile(text: string): Record<string, string> {
     const eq = line.indexOf("=");
     if (eq <= 0) continue;
     const key = line.slice(0, eq).trim();
-    if (!key.startsWith("LEASH_")) continue;
+    if (!key.startsWith(prefix)) continue;
     let value = line.slice(eq + 1).trim();
     const quoted = /^(['"])(.*)\1$/.exec(value);
     if (quoted) value = quoted[2] ?? "";
@@ -103,7 +103,7 @@ function readEnvFile(path: string): FileConfig {
 }
 
 /** Walks up from `cwd` to the repo root (the first folder with `.git`), or the filesystem root. */
-function nearest(cwd: string, file: string): string | undefined {
+export function nearest(cwd: string, file: string): string | undefined {
   let dir = resolve(cwd);
   for (;;) {
     const candidate = join(dir, file);
