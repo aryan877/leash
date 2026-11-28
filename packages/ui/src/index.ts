@@ -1,3 +1,4 @@
+export { Avatar, type AvatarProps, Person } from "./avatar";
 export { Badge, type BadgeProps, type BadgeTone, badgeVariants, Tag } from "./badge";
 export { Button, type ButtonProps, buttonVariants } from "./button";
 export {
@@ -28,7 +29,9 @@ export {
   type DialogProps,
   DialogTitle,
 } from "./dialog";
+export { Field, type FieldProps, Input, Select } from "./form";
 export { Kbd } from "./kbd";
+export { Menu, MenuLabel, type MenuProps, MenuSeparator, menuItemClass } from "./menu";
 export {
   EmptyState,
   SegmentedControl,

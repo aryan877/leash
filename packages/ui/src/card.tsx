@@ -1,7 +1,7 @@
-import type { HTMLAttributes } from "react";
+import type { ComponentProps, HTMLAttributes } from "react";
 import { cn } from "./cn";
 
-type DivProps = HTMLAttributes<HTMLDivElement>;
+type DivProps = ComponentProps<"div">;
 
 export function Card({ className, ...props }: DivProps) {
   return (
