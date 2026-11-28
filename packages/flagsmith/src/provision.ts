@@ -194,7 +194,9 @@ export async function provisionOrg(input: ProvisionInput): Promise<Provisioned> 
     "experiment",
     `Experiment "${AUTONOMY.experimentName}"`,
     "done",
-    `#${autonomy.experiment.id}, ${autonomy.experiment.status}`,
+    `#${autonomy.experiment.id}, ${autonomy.experiment.status}, ${
+      autonomy.trustedOnly ? `${TRUSTED_SEGMENT} only` : "every agent"
+    }`,
   );
 
   const health = await ensureHealthProvider(admin);

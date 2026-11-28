@@ -93,6 +93,23 @@ describe("leash hook claude-code", () => {
     expect(hso.permissionDecisionReason).toContain("grant grt_1");
   });
 
+  test("the gateway's reason is passed on once, behind a single Leash: prefix", async () => {
+    const reasons = {
+      allow: "Allowed: Priya approved prod_db_read for claude-code@test for 10 min.",
+      deny: "Blocked: Priya denied prod_db_write for claude-code@test.",
+      ask: "Blocked: prod_db_write is off for claude-code@test and nobody answered within 120 s.",
+    } as const;
+    for (const outcome of ["allow", "deny", "ask"] as const) {
+      const { fetch } = mockFetch(() => json(decision(outcome, { reason: reasons[outcome] })));
+      const hso = parse(
+        (await runHook("claude-code", bashPayload("x"), deps({ fetch, findings: [critical] })))
+          .stdout,
+      );
+      expect(hso.permissionDecisionReason).toStartWith(`Leash: ${reasons[outcome]}`);
+      expect(hso.permissionDecisionReason).not.toContain("..");
+    }
+  });
+
   test("kill switch deny tells the agent to stop", async () => {
     const { fetch } = mockFetch(() =>
       json(decision("deny", { killSwitch: true, reason: "leash_kill_switch is ON" })),
@@ -268,7 +285,7 @@ describe("leash hook opencode", () => {
     );
     expect(out.outcome).toBe("deny");
     expect(out.capabilities).toEqual(["secrets_read"]);
-    expect(out.reason).toContain("Leash blocked this");
+    expect(out.reason).toStartWith("Leash: prod_db_write is off for claude-code@test");
     expect(JSON.parse(String(calls[0]?.init?.body)).agent.id).toBe("opencode@test");
   });
 

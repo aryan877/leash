@@ -79,10 +79,13 @@ const CRED_NAMES = new Set([
   ".htpasswd",
 ]);
 
-/** Which kind of secret a path holds, if any. `.env.example`, `*.pub` and `known_hosts` are not secrets. */
+/**
+ * Which kind of secret a path holds, if any. `.env.example`, `*.pub` and `known_hosts` are not
+ * secrets. A trailing `*` glob (`.env*`, `**\/.env*`) counts as the file it matches.
+ */
 export function secretClass(rawPath: string | undefined, home?: string): SecretClass | undefined {
   if (!rawPath || rawPath.includes(SUB_PREFIX)) return undefined;
-  const p = tildify(expandDefaults(rawPath).replace(/^file:\/\//, ""), home);
+  const p = tildify(expandDefaults(rawPath).replace(/^file:\/\//, ""), home).replace(/\*+$/, "");
   const parts = p.split("/").filter((x) => x && x !== ".");
   const name = (parts[parts.length - 1] ?? "").toLowerCase();
   const lower = parts.map((x) => x.toLowerCase());

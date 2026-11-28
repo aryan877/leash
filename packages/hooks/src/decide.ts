@@ -88,14 +88,14 @@ export function fromDecision(decision: Decision, localFindings: Finding[]): Verd
       return {
         ...base,
         outcome: "allow",
-        reason: `Leash allowed this: ${decision.reason}${decision.grantId ? ` (grant ${decision.grantId})` : ""}`,
+        reason: `Leash: ${decision.reason}${decision.grantId ? ` (grant ${decision.grantId})` : ""}`,
       };
     case "deny":
       return {
         ...base,
         outcome: "deny",
         reason: [
-          `Leash blocked this: ${decision.reason}`,
+          `Leash: ${decision.reason}`,
           why,
           decision.killSwitch
             ? "The Leash kill switch is on: every risky action by every agent is refused. Stop and tell the user."
@@ -111,7 +111,7 @@ export function fromDecision(decision: Decision, localFindings: Finding[]): Verd
       return {
         ...base,
         outcome: critical ? "deny" : "ask",
-        reason: [`Leash: ${decision.reason}.${pending}`, why].join("\n"),
+        reason: [`Leash: ${decision.reason}${pending}`, why].join("\n"),
       };
     }
   }

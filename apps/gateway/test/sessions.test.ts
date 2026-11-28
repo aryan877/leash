@@ -82,6 +82,34 @@ describe("sessions", () => {
     expect(await c.service.listSessions({ status: "running" })).toHaveLength(1);
   });
 
+  test("a request held for a human shows its new session as waiting before anyone answers", async () => {
+    const c = ctx();
+    const held = c.decide("npx prisma migrate reset --force", claude, true);
+    let pending = await c.db.listApprovals({ status: "pending" });
+    while (pending.length === 0) {
+      await Bun.sleep(1);
+      pending = await c.db.listApprovals({ status: "pending" });
+    }
+    const [session] = await c.service.listSessions();
+    expect(session).toMatchObject({
+      key,
+      status: "waiting",
+      lastAction: "npx prisma migrate reset --force",
+      counts: { actions: 0, risky: 0, blocked: 0, waiting: 1 },
+    });
+    const timeline = await c.service.timeline(key);
+    expect(timeline.map((item) => item.type)).toEqual(["approval"]);
+
+    await c.service.answerApproval(pending[0]?.id as string, { decision: "deny" });
+    expect((await held).outcome).toBe("deny");
+    expect((await c.service.listSessions())[0]?.counts).toEqual({
+      actions: 1,
+      risky: 1,
+      blocked: 1,
+      waiting: 0,
+    });
+  });
+
   test("ended or idle sessions are quiet; a stopped agent's sessions are stopped", async () => {
     const c = ctx();
     await c.activity([{ kind: "action", at: c.at(), action: ls }]);

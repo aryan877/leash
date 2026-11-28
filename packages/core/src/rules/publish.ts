@@ -1,6 +1,15 @@
 import type { Seg } from "./command";
 import type { ShellRule } from "./rule";
 
+/** `verb` is the subcommand: only options and their values come before it (`npm -w api publish`). */
+const isSubcommand = (args: readonly string[], verb: string): boolean => {
+  const at = args.indexOf(verb);
+  if (at === -1) return false;
+  return args
+    .slice(0, at)
+    .every((x, i) => x !== "--" && (x.startsWith("-") || !!args[i - 1]?.startsWith("-")));
+};
+
 function publishes(seg: Seg): [string, string] | undefined {
   const p = seg.prog;
   const a = seg.args;
@@ -14,8 +23,7 @@ function publishes(seg: Seg): [string, string] | undefined {
     case "npm":
     case "pnpm":
     case "bun":
-      return pos.slice(0, 2).includes("publish") &&
-        !["run", "exec", "x", "dlx", "info", "view"].includes(s0 ?? "")
+      return isSubcommand(a, "publish")
         ? ["publish.npm", `Publishes this package to the npm registry (${p} publish).`]
         : undefined;
     case "yarn":

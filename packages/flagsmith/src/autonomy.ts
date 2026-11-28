@@ -186,6 +186,7 @@ export interface ExperimentRow {
   feature: number | { id: number };
   started_at?: string | null;
   ended_at?: string | null;
+  experiment_rollout?: { audience?: { segment_ids?: number[] } | null } | null;
 }
 
 const featureOf = (experiment: ExperimentRow) =>
@@ -214,15 +215,33 @@ export async function findAutonomyExperiment(
 }
 
 /**
- * Creates the experiment (100% of identities, 50/50 ask/auto) unless one that isn't completed
- * already exists, then starts it. Safe to run again.
+ * Creates the experiment (trusted agents only, 50/50 ask/auto) unless one that isn't completed
+ * already exists, then starts it. An existing one is narrowed to trusted agents if Flagsmith
+ * allows it. Safe to run again.
  */
 export async function ensureAutonomyExperiment(admin: FlagsmithAdmin) {
   await ensureWarehouse(admin);
   const flag = await ensureAutonomyFlag(admin);
   const metrics = await ensureAutonomyMetrics(admin);
+  const segmentId = await findSegment(admin, TRUSTED_SEGMENT);
+  const audience = segmentId === null ? undefined : { match: "any", segment_ids: [segmentId] };
   let experiment = await findAutonomyExperiment(admin, flag.featureId);
   let created = false;
+  let audienceSet = false;
+  if (experiment && experiment.status !== "completed" && segmentId !== null) {
+    audienceSet = !!experiment.experiment_rollout?.audience?.segment_ids?.includes(segmentId);
+    if (!audienceSet) {
+      const result = await admin.api.PATCH(
+        "/api/v1/environments/{environment_api_key}/experiments/{experiment_id}/rollout/",
+        {
+          params: { path: { ...env(admin), experiment_id: experiment.id } },
+          body: { audience } as never,
+        },
+      );
+      // Best effort: if Flagsmith won't change a running experiment, it keeps its audience.
+      audienceSet = result.response.ok;
+    }
+  }
   if (!experiment || experiment.status === "completed") {
     experiment = unwrap(
       "create experiment",
@@ -243,11 +262,13 @@ export async function ensureAutonomyExperiment(admin: FlagsmithAdmin) {
             multivariate_feature_state_values: [
               { multivariate_feature_option: flag.autoOptionId, percentage_allocation: 50 },
             ],
+            ...(audience && { audience }),
           },
         } as Schemas["Experiment"],
       }),
     ) as unknown as ExperimentRow;
     created = true;
+    audienceSet = audience !== undefined;
   }
   if (experiment.status === "created" || experiment.status === "paused") {
     unwrap(
@@ -259,7 +280,7 @@ export async function ensureAutonomyExperiment(admin: FlagsmithAdmin) {
     );
     experiment = { ...experiment, status: "running" };
   }
-  return { experiment, flag, metrics, created };
+  return { experiment, flag, metrics, created, trustedOnly: audienceSet };
 }
 
 const variantStats = z.object({ n: z.number(), sum: z.number(), sum_squares: z.number() });

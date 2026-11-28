@@ -52,7 +52,7 @@ describe("decide", () => {
     const decision = await service.decide(shell("curl -X DELETE https://api/volumes/v1"));
     expect(decision.outcome).toBe("deny");
     expect(decision.reason).toBe(
-      "Blocked: infra_destroy is set to deny for claude-code@aryans-mac, so Leash refuses without asking. This command deletes a production volume. Only a human turning cap_infra_destroy on in Flagsmith can allow it.",
+      "Blocked: infra_destroy is set to Block for claude-code@aryans-mac, so Leash refuses without asking. This command deletes a production volume. Only a human turning cap_infra_destroy on in Flagsmith can allow it.",
     );
     expect(await db.listApprovals()).toEqual([]);
   });
@@ -148,6 +148,82 @@ describe("approvals", () => {
     await Bun.sleep(0);
     expect((await db.getApproval(asked.approvalId as string))?.status).toBe("pending");
     expect(await db.listGrants({ now: "2026-11-28T10:00:00.000Z" })).toEqual([]);
+  });
+
+  test("two approvers at once: the first wins and the second leaves its override in place", async () => {
+    const { service, fake, db } = setup();
+    const asked = await service.decide(shell("npx prisma migrate reset --force", false));
+    // Postgres takes a moment to store the winner's grant: the loser must not roll back meanwhile.
+    const createGrant = db.createGrant.bind(db);
+    db.createGrant = async (...args) => {
+      await Bun.sleep(5);
+      return createGrant(...args);
+    };
+    const id = asked.approvalId as string;
+    const [first, second] = await Promise.allSettled([
+      service.answerApproval(id, { decision: "approve", minutes: 5 }),
+      service.answerApproval(id, { decision: "approve", minutes: 5 }),
+    ]);
+    expect(first).toMatchObject({ status: "fulfilled", value: { status: "approved" } });
+    expect(second).toMatchObject({ status: "rejected", reason: { status: 409 } });
+    expect(fake.hasOverride(agent.id, "prod_db_write")).toBe(true);
+    const retry = await service.decide(shell("npx prisma migrate reset --force", false));
+    expect(retry.outcome).toBe("allow");
+  });
+
+  test("a signed-in approver is named from their account, not from the request body", async () => {
+    const { service, db } = setup();
+    db.users.set("usr_priya", "Priya");
+    const asked = await service.decide(shell("npx prisma migrate reset --force", false));
+    const approved = await service.answerApproval(
+      asked.approvalId as string,
+      { decision: "approve", by: "Aryan (owner)" },
+      { userId: "usr_priya" },
+    );
+    expect(approved.decidedBy).toBe("Priya");
+  });
+
+  test("a name with stray spaces in the account is trimmed before it reaches the agent", async () => {
+    const { service, db } = setup();
+    db.users.set("usr_aryan", " Aryan ");
+    answerNextApproval(service, { decision: "deny" }, { userId: "usr_aryan" });
+    const decision = await service.decide(shell("npx prisma migrate reset --force"));
+    expect(decision.reason).toStartWith("Blocked: Aryan denied prod_db_write");
+  });
+
+  test("a failed re-read while holding a request doesn't crash the gateway", async () => {
+    const { service, db } = setup({ timeoutMs: 40 });
+    const getApproval = db.getApproval.bind(db);
+    db.getApproval = async () => {
+      db.getApproval = getApproval;
+      throw new Error("Postgres went away");
+    };
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const decision = await service.decide(shell("npx prisma migrate reset --force"));
+      expect(decision.outcome).toBe("deny");
+      await Bun.sleep(0);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+    expect(unhandled).toEqual([]);
+  });
+
+  test("if the timeout can't be stored, the held request is still denied", async () => {
+    const { service, db, advance } = setup({ timeoutMs: 40 });
+    const resolveApproval = db.resolveApproval.bind(db);
+    db.resolveApproval = async () => {
+      db.resolveApproval = resolveApproval;
+      throw new Error("Postgres went away");
+    };
+    const decision = await service.decide(shell("npx prisma migrate reset --force"));
+    expect(decision.outcome).toBe("deny");
+    // Nobody waits on it any more, so the scheduler expires it.
+    advance(40);
+    await service.tick();
+    expect((await db.getApproval(decision.approvalId as string))?.status).toBe("expired");
   });
 
   test("answers for unknown approvals are 404", async () => {

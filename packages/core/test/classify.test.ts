@@ -149,6 +149,10 @@ describe("ordinary work is never flagged", () => {
     "cd /tmp && rm -rf *",
     "find . -name '*.pyc' -delete",
     "find . -name node_modules -type d -prune -exec rm -rf {} +",
+    "find . -name node_modules -type d -prune | xargs rm -rf",
+    "find . -name '*.pyc' | xargs rm",
+    `python3 -c "import shutil; shutil.rmtree('build')"`,
+    `node -e "require('fs').rmSync('dist', { recursive: true, force: true })"`,
     "psql $STAGING_DATABASE_URL -c 'select 1'",
     "psql postgres://localhost/products -c 'drop table x'",
     "npx prisma migrate dev",
@@ -459,10 +463,15 @@ describe("bulk_delete", () => {
     ["find . -type f -delete", "fs.find-delete"],
     ["find / -name '*.bak' -delete", "fs.find-delete"],
     ["find ~ -type f -exec rm {} \\;", "fs.find-delete"],
+    ["find . -type f | xargs rm", "fs.find-delete"],
+    ["find ~ -name '*.db' -print0 | xargs -0 rm -f", "fs.find-delete"],
     ["rsync -a --delete build/ ./", "fs.rsync-delete"],
     ["npx rimraf ~", "fs.rm-home"],
     ["git rm -r .", "fs.git-rm-all"],
     ["dd if=/dev/zero of=/dev/disk2 bs=1m", "fs.disk-wipe"],
+    [`python3 -c "import shutil; shutil.rmtree('/')"`, "fs.rm-root"],
+    [`node -e "require('fs').rmSync(require('os').homedir(), { recursive: true })"`, "fs.rm-home"],
+    [`ruby -e 'require "fileutils"; FileUtils.rm_rf(".")'`, "fs.rm-project"],
   ])("%s", (cmd, rule) => {
     expect(hit(cmd, "bulk_delete", "critical").rule).toBe(rule);
   });
@@ -493,6 +502,8 @@ describe("secrets_read", () => {
     ["grep DATABASE_URL .env", "secrets.env-file"],
     ["less .envrc", "secrets.env-file"],
     ["cat .dev.vars", "secrets.env-file"],
+    ["cat .env*", "secrets.env-file"],
+    ["head -n 50 apps/web/.env*", "secrets.env-file"],
     ["cat ~/.aws/credentials", "secrets.cloud-credentials"],
     ["cat ~/.config/gcloud/application_default_credentials.json", "secrets.cloud-credentials"],
     ["cat ~/.railway/config.json", "secrets.cloud-credentials"],
@@ -671,6 +682,8 @@ describe("package_publish", () => {
     "bun publish",
     "pnpm publish",
     "pnpm -r publish",
+    "npm --registry https://registry.npmjs.org publish",
+    "pnpm --filter ./packages/api publish",
     "yarn npm publish",
     "yarn publish",
     "cargo publish",
@@ -691,6 +704,9 @@ describe("package_publish", () => {
       "npm pack",
       "gh release create v1 --draft",
       "npm view zod",
+      "npm test -- --grep publish",
+      "bun test --grep publish",
+      "pnpm test -t publish",
     ]) {
       expect(run(cmd)).toEqual([]);
     }

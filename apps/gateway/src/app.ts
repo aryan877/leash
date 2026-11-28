@@ -428,27 +428,30 @@ export function createApp(tenancy: Tenancy, options: AppOptions) {
         const send = (event: LeashEvent) =>
           stream.writeSSE({ id: event.id, data: JSON.stringify(event) });
 
-        await stream.write("retry: 3000\n\n");
-        // A reconnecting EventSource sends Last-Event-ID: replay what it missed.
-        const sent = new Set<string>();
-        if (resumeFrom) {
-          for (const event of await service.listEvents({ afterId: resumeFrom, limit: 1000 })) {
-            sent.add(event.id);
-            await send(event);
+        try {
+          await stream.write("retry: 3000\n\n");
+          // A reconnecting EventSource sends Last-Event-ID: replay what it missed.
+          const sent = new Set<string>();
+          if (resumeFrom) {
+            for (const event of await service.listEvents({ afterId: resumeFrom, limit: 1000 })) {
+              sent.add(event.id);
+              await send(event);
+            }
           }
-        }
-        while (!stream.aborted && !stream.closed) {
-          for (let event = queue.shift(); event; event = queue.shift()) {
-            if (!sent.delete(event.id)) await send(event);
+          while (!stream.aborted && !stream.closed) {
+            for (let event = queue.shift(); event; event = queue.shift()) {
+              if (!sent.delete(event.id)) await send(event);
+            }
+            await new Promise<void>((resolve) => {
+              wake = resolve;
+              if (queue.length || stream.aborted) resolve();
+            });
+            wake = undefined;
           }
-          await new Promise<void>((resolve) => {
-            wake = resolve;
-            if (queue.length || stream.aborted) resolve();
-          });
-          wake = undefined;
+        } finally {
+          clearInterval(heartbeat);
+          unsubscribe();
         }
-        clearInterval(heartbeat);
-        unsubscribe();
       });
     },
   );

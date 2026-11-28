@@ -53,20 +53,13 @@ function pathsOf(action: ActionInput, input: Input): string[] {
   return [...out];
 }
 
-/** `.env*` and `**\/.env*` globs (Grep's `glob`) count as the file they match. */
-const globTarget = (glob: string): string => {
-  const parts = glob.split("/");
-  const last = (parts.pop() ?? "").replace(/\*+$/, "");
-  return [...parts, last].join("/");
-};
-
 export function classifyFileRead(action: ActionInput, scope: Scope, out: Findings): void {
   const tool = action.toolName.toLowerCase();
   if (tool === "glob" || tool === "ls" || tool === "list") return;
   const input = action.input ?? {};
   const paths = pathsOf(action, input);
   const glob = str(input.glob);
-  if (glob) paths.push(globTarget(glob));
+  if (glob) paths.push(glob);
   for (const p of paths) {
     const cls = secretClass(p, scope.home);
     if (cls) out.emit("secrets_read", "high", `secrets.${cls}`, secretSummary(cls, p, "Opens"), p);

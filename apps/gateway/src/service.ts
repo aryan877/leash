@@ -295,6 +295,17 @@ export class LeashService {
     const { approval, created } = await this.openApproval(agent, action, findings);
     if (created) {
       await this.store.touchSession(sessionOf(agent), this.iso(), { humanInterruptions: 1 });
+      // A held request is recorded once answered; open its session now so it shows as waiting.
+      await this.store.touchLeashSession(
+        {
+          key: sessionIdentity(agent),
+          agent,
+          at: approval.createdAt,
+          endedAt: null,
+          lastAction: oneLine(commandOf(action)),
+        },
+        context.tokenId,
+      );
       this.track("human_interruptions", sessionIdentity(agent));
     }
     if (!request.wait) {
@@ -307,9 +318,9 @@ export class LeashService {
       });
     }
 
-    const answered = await this.waitFor(approval.id);
+    const answered = await this.waitFor(approval);
     const approvalId = answered.id;
-    const by = answered.decidedBy ?? "A human";
+    const by = answered.decidedBy || "A human";
     if (answered.status === "denied") {
       return finish({
         outcome: "deny",
@@ -385,10 +396,14 @@ export class LeashService {
   private async experimentArm(agent: AgentRef) {
     const experiments = this.experiments;
     if (!experiments) return null;
-    const traits: Record<string, string> = { agent: agent.id, tool: agent.tool };
+    const traits: Record<string, string | number> = { agent: agent.id, tool: agent.tool };
     if (agent.owner) traits.owner = agent.owner;
     if (agent.repo) traits.repo = agent.repo;
     try {
+      // The experiment's audience is trusted-agents (trust ≥ 2), a trait a human sets on the
+      // agent's identity; the session identity Flagsmith buckets needs it too.
+      const trust = (await this.control.identity?.(agent.id))?.traits.trust;
+      if (typeof trust === "number" || typeof trust === "string") traits.trust = trust;
       const arm = await experiments.getExperimentArm(AUTONOMY.flag, sessionIdentity(agent), traits);
       if (!arm) return null;
       const variant = arm.value === AUTONOMY.treatment ? AUTONOMY.treatment : AUTONOMY.control;
@@ -563,7 +578,8 @@ export class LeashService {
     return { approval, created: true };
   }
 
-  private waitFor(approvalId: string): Promise<Approval> {
+  private waitFor(pending: Approval): Promise<Approval> {
+    const approvalId = pending.id;
     return new Promise((resolve) => {
       const waiters = this.waiters.get(approvalId) ?? new Set();
       this.waiters.set(approvalId, waiters);
@@ -574,15 +590,20 @@ export class LeashService {
         resolve(approval);
       };
       const timer = setTimeout(() => {
-        this.expireApproval(approvalId).catch((error) =>
-          this.log(`could not expire ${approvalId}: ${String(error)}`),
-        );
+        this.expireApproval(approvalId).catch((error) => {
+          // Still deny; the scheduler expires it once nobody is waiting.
+          this.log(`could not expire ${approvalId}: ${String(error)}`);
+          settle({ ...pending, status: "expired" });
+        });
       }, this.options.approvalTimeoutMs);
       waiters.add(settle);
       // It may have been answered while this request was being evaluated.
-      void this.store.getApproval(approvalId).then((current) => {
-        if (current && current.status !== "pending") settle(current);
-      });
+      this.store.getApproval(approvalId).then(
+        (current) => {
+          if (current && current.status !== "pending") settle(current);
+        },
+        (error) => this.log(`could not re-read ${approvalId}: ${String(error)}`),
+      );
     });
   }
 
@@ -614,7 +635,9 @@ export class LeashService {
     if (approval.status !== "pending") {
       throw new LeashError(409, `Approval ${approvalId} is already ${approval.status}.`);
     }
-    const decidedBy = answer.by?.trim() || (await this.actorName(actor));
+    // A signed-in person is named from their account; `by` is only for callers without one.
+    const decidedBy =
+      (actor.userId ? undefined : answer.by?.trim()) || (await this.actorName(actor));
     const decidedByUserId = actor.userId;
     const decidedAt = this.iso();
 
@@ -658,10 +681,12 @@ export class LeashService {
       grantMinutes: minutes,
     });
     if (!approved) {
-      await this.rollback(approval.agent.id, granted);
+      const current = await this.store.getApproval(approvalId);
+      // Another approver won: their grants rely on these same overrides.
+      if (current?.status !== "approved") await this.rollback(approval.agent.id, granted);
       throw new LeashError(
         409,
-        `Approval ${approvalId} expired while the grant was being written.`,
+        `Approval ${approvalId} was ${current?.status ?? "answered"} while the grant was being written.`,
       );
     }
     const grants = caps.map(
@@ -681,10 +706,12 @@ export class LeashService {
     return approved;
   }
 
+  /** Trimmed: account names can carry stray spaces, and they end up mid-sentence in reasons. */
   private async actorName(actor: Actor) {
-    if (actor.name) return actor.name;
-    if (!actor.userId) return undefined;
-    return this.store.userName(actor.userId).catch(() => undefined);
+    const name =
+      actor.name ??
+      (actor.userId ? await this.store.userName(actor.userId).catch(() => undefined) : undefined);
+    return name?.trim() || undefined;
   }
 
   /**
@@ -970,6 +997,7 @@ export class LeashService {
         },
     );
     const result = current ? readResult(current) : undefined;
+    const readout = current ? readProgress(current) : undefined;
     return {
       capability: AUTONOMY.capability,
       flag: AUTONOMY.flag,
@@ -981,6 +1009,7 @@ export class LeashService {
       hypothesis: AUTONOMY.hypothesis,
       arms,
       ...(result && { result }),
+      ...(readout && { flagsmith: readout }),
       ...(current && { flagsmithUrl: current.url }),
     };
   }
@@ -1528,6 +1557,19 @@ export class LeashService {
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
   }
+}
+
+/** Sessions Flagsmith has counted per arm (ask, auto) and when it last computed them. */
+function readProgress(state: AutonomyState): AutonomyExperiment["flagsmith"] {
+  if (!state.results) return undefined;
+  const metrics = state.results.payload?.metrics ?? [];
+  const primary =
+    metrics.find((m) => m.metric_id === state.metricIds.human_interruptions) ?? metrics[0];
+  const sessions: Record<string, number> = {};
+  for (const [variant, stats] of Object.entries(primary?.variants ?? {})) {
+    sessions[variant === "control" ? AUTONOMY.control : variant] = stats.n;
+  }
+  return { ...(state.results.as_of && { asOf: state.results.as_of }), sessions };
 }
 
 /** Flagsmith's Bayesian readout for the auto arm against the control (ask) arm. */

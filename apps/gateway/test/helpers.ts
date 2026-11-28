@@ -7,7 +7,7 @@ import type {
   Finding,
   LeashEvent,
 } from "@leash/core";
-import { LeashService } from "../src/service";
+import { type Actor, LeashService } from "../src/service";
 import { FakeExperiments, FakeFlagsmith } from "./fake-flagsmith";
 import { MemoryStore } from "./memory-store";
 
@@ -91,11 +91,11 @@ export function setup(options: { timeoutMs?: number; onApprovalCreated?: boolean
 }
 
 /** Answers the next approval request the way a human in the console would. */
-export function answerNextApproval(service: LeashService, answer: ApprovalAnswer) {
+export function answerNextApproval(service: LeashService, answer: ApprovalAnswer, actor?: Actor) {
   const unsubscribe = service.subscribe((event) => {
     if (event.type === "approval" && event.approval.status === "pending") {
       unsubscribe();
-      queueMicrotask(() => void service.answerApproval(event.approval.id, answer));
+      queueMicrotask(() => void service.answerApproval(event.approval.id, answer, actor));
     }
   });
 }

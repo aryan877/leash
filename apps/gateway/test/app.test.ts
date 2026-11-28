@@ -146,6 +146,35 @@ describe("HTTP API", () => {
     await replayReader.cancel();
   });
 
+  test("an SSE stream that fails while replaying unsubscribes and stops its heartbeat", async () => {
+    const { app, db, service } = harness();
+    let live = 0;
+    const subscribe = service.subscribe.bind(service);
+    service.subscribe = (listener) => {
+      live++;
+      const off = subscribe(listener);
+      return () => {
+        live--;
+        off();
+      };
+    };
+    db.listEvents = async () => {
+      throw new Error("Postgres went away");
+    };
+    const logError = console.error;
+    console.error = () => {};
+    try {
+      const response = await app.request("/v1/events", {
+        headers: { accept: "text/event-stream", "last-event-id": "evt_1" },
+      });
+      const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+      while (!(await reader.read()).done) {}
+    } finally {
+      console.error = logError;
+    }
+    expect(live).toBe(0);
+  });
+
   test("health, capabilities, agents and unknown routes", async () => {
     const { app, post } = harness();
     expect(await (await app.request("/health")).json()).toEqual({

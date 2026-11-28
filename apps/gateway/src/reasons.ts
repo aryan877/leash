@@ -85,7 +85,7 @@ export const reasons = {
 
   denyMode: (agent: AgentRef, action: ActionInput, findings: Finding[], caps: CapabilityId[]) =>
     join(
-      `Blocked: ${listOf(caps)} ${isAre(caps)} set to deny for ${agent.id}, so Leash refuses without asking.`,
+      `Blocked: ${listOf(caps)} ${isAre(caps)} set to Block for ${agent.id}, so Leash refuses without asking.`,
       consequence(action, findings),
       `Only a human turning ${listOf(caps.map((c) => `cap_${c}`))} on in Flagsmith can allow it.`,
     ),

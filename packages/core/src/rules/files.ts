@@ -1,5 +1,5 @@
 import { parseArgs } from "./args";
-import { base } from "./command";
+import { base, inlineCode } from "./command";
 import { short } from "./context";
 import {
   type DeleteKind,
@@ -10,6 +10,7 @@ import {
   isThrowawayName,
 } from "./paths";
 import type { RuleCtx, ShellRule } from "./rule";
+import { stringLiterals } from "./secrets";
 
 const opts = (rc: RuleCtx): DeleteOptions => ({ cwd: rc.cwd, home: rc.home, cd: rc.session.cd });
 const wipesDir = (t: string): boolean => /(^|\/)\.?\*$/.test(t);
@@ -52,9 +53,14 @@ const FIND_SUMMARY: Record<DeleteKind, (root: string) => string> = {
   data: (r) => `Deletes files in ${short(r, 40)}, which looks like app data.`,
 };
 
+const DELETERS = ["rm", "rimraf", "shred"];
+
+/** `find … -delete`, `find … -exec rm …` and `find … | xargs rm`, judged by where find looks. */
 const find: ShellRule = (seg, rc) => {
-  if (seg.prog !== "find") return;
-  const a = seg.args;
+  const piped = DELETERS.includes(seg.prog) && seg.xargs && seg.pipeFrom?.prog === "find";
+  const source = piped ? seg.pipeFrom : seg;
+  if (source?.prog !== "find") return;
+  const a = source.args;
   let i = 0;
   while (i < a.length && ["-H", "-L", "-P"].includes(a[i] as string)) i++;
   const roots: string[] = [];
@@ -63,8 +69,9 @@ const find: ShellRule = (seg, rc) => {
   const expr = a.slice(i);
   const exec = expr.findIndex((x) => ["-exec", "-execdir", "-ok", "-okdir"].includes(x));
   const deletes =
+    piped ||
     expr.includes("-delete") ||
-    (exec !== -1 && ["rm", "rimraf", "shred"].includes(base(expr[exec + 1] ?? "")));
+    (exec !== -1 && DELETERS.includes(base(expr[exec + 1] ?? "")));
   if (!deletes) return;
   const names: string[] = [];
   for (let k = 0; k < expr.length; k++) {
@@ -143,4 +150,27 @@ const diskWipe: ShellRule = (seg, rc) => {
     rc.emit("bulk_delete", "critical", "fs.disk-wipe", `Erases a disk (diskutil ${seg.args[0]}).`);
 };
 
-export const fileRules: ShellRule[] = [rm, find, rsyncDelete, diskWipe];
+const DELETE_CODE =
+  /\b(rmtree|rm_rf|rm_r|remove_entry_secure|rmSync|rmdirSync|rimraf|Deno\.remove|fs\.rm|promises\.rm)\s*\(/;
+const HOME_CODE =
+  /\b(homedir|Path\.home|Dir\.home)\s*\(|\b(environ|env|ENV)\s*\[\s*["']HOME["']\s*\]/;
+
+/** `python -c "shutil.rmtree('/')"`, `node -e "fs.rmSync(os.homedir(), …)"`: judged like `rm -rf`. */
+const codeDelete: ShellRule = (seg, rc) => {
+  const code = inlineCode(seg);
+  if (!code || !DELETE_CODE.test(code)) return;
+  const targets = stringLiterals(code);
+  if (HOME_CODE.test(code)) targets.push("~");
+  for (const t of targets) {
+    const kind = deleteKind(t, opts(rc));
+    if (kind)
+      rc.emit(
+        "bulk_delete",
+        deleteSeverity(kind),
+        `fs.rm-${kind}`,
+        deleteSummary(kind, t, rc.home),
+      );
+  }
+};
+
+export const fileRules: ShellRule[] = [rm, find, rsyncDelete, diskWipe, codeDelete];

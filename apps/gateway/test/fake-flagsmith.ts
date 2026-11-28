@@ -193,8 +193,16 @@ export class FakeExperiments implements ExperimentProvider {
   readonly events: { event: string; identity: string }[] = [];
   flushes = 0;
 
-  async getExperimentArm(_flag: string, identity: string): Promise<ExperimentArm | null> {
+  /** Traits each session identity was evaluated with. */
+  readonly traits = new Map<string, Record<string, string | number> | undefined>();
+
+  async getExperimentArm(
+    _flag: string,
+    identity: string,
+    traits?: Record<string, string | number>,
+  ): Promise<ExperimentArm | null> {
     if (this.failing) throw new FlagsUnavailableError("Flagsmith is down (fake)");
+    this.traits.set(identity, traits);
     const value = this.arms.get(identity) ?? this.defaultArm;
     if (!value) return null;
     this.exposures.push(identity);

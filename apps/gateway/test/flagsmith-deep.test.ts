@@ -14,6 +14,22 @@ const inSession = (command: string, wait = false) => ({ ...shell(command, wait),
 const read = "psql $PROD -c 'select count(*) from bookings'";
 
 describe("earned-autonomy experiment", () => {
+  test("the session carries the agent's trust trait, so the trusted-agents audience applies", async () => {
+    const { service, experiments, fake } = setup();
+    fake.traits.set(agent.id, { trust: 3 });
+    await service.decide(inSession(read));
+    expect(experiments.traits.get(sessionId)).toEqual({
+      agent: agent.id,
+      tool: "claude-code",
+      repo: "rental",
+      trust: 3,
+    });
+    // An agent nobody has rated is sent without one.
+    const other = { ...session, id: "codex@ci", tool: "codex" as const };
+    await service.decide({ ...inSession(read), agent: other });
+    expect(experiments.traits.get(`codex@ci#s-42`)).not.toHaveProperty("trust");
+  });
+
   test("auto arm: prod_db_read alone is allowed without asking, for that session", async () => {
     const { service, experiments, db } = setup();
     experiments.arms.set(sessionId, "auto");
@@ -104,7 +120,10 @@ describe("autonomy readout and ship", () => {
         metrics: [
           {
             metric_id: 1,
-            variants: {},
+            variants: {
+              control: { n: 51, sum: 40, sum_squares: 40 },
+              auto: { n: 49, sum: 12, sum_squares: 12 },
+            },
             inference: { auto: { lift: -0.6, ci_low: -0.8, ci_high: -0.4, chance_to_win: chance } },
           },
           {
@@ -146,8 +165,34 @@ describe("autonomy readout and ship", () => {
         },
       ],
       result: { metric: "human_interruptions", chanceToWin: 0.97, lift: -0.6, guardrailOk: true },
+      flagsmith: { asOf: "2026-11-28T10:00:00Z", sessions: { ask: 51, auto: 49 } },
       flagsmithUrl: "http://flagsmith.test/experiments/6",
     } satisfies AutonomyExperiment);
+  });
+
+  test("before a verdict, Flagsmith's sessions per arm and last computation still show", async () => {
+    const { service, fake } = setup();
+    const running = state(0.5);
+    const [primary, guardrail] = running.results?.payload?.metrics ?? [];
+    fake.autonomyState = {
+      ...running,
+      results: {
+        as_of: "2026-11-28T10:05:00Z",
+        payload: {
+          srm_p_value: null,
+          metrics: [
+            { ...(primary as NonNullable<typeof primary>), inference: { auto: null } },
+            { ...(guardrail as NonNullable<typeof guardrail>), inference: { auto: null } },
+          ],
+        },
+      },
+    };
+    const view = await service.autonomy();
+    expect(view.result).toBeUndefined();
+    expect(view.flagsmith).toEqual({
+      asOf: "2026-11-28T10:05:00Z",
+      sessions: { ask: 51, auto: 49 },
+    });
   });
 
   test("ship refuses until auto has won, then ends the experiment in Flagsmith", async () => {

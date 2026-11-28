@@ -233,6 +233,10 @@ export const AutonomyExperimentSchema = z.object({
       guardrailOk: z.boolean().optional(),
     })
     .optional(),
+  /** Flagsmith's own readout so far, before or after a verdict: sessions per arm, last computed. */
+  flagsmith: z
+    .object({ asOf: z.string().optional(), sessions: z.record(z.string(), z.number()) })
+    .optional(),
   flagsmithUrl: z.string().optional(),
 });
 export type AutonomyExperiment = z.infer<typeof AutonomyExperimentSchema>;
