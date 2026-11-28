@@ -40,9 +40,11 @@
       "name": "@leash/gateway",
       "dependencies": {
         "@hono/zod-validator": "0.9.1",
+        "@leash/auth": "workspace:*",
         "@leash/core": "workspace:*",
-        "@leash/db": "workspace:*",
+        "@leash/database": "workspace:*",
         "@leash/flagsmith": "workspace:*",
+        "drizzle-orm": "0.45.4",
         "hono": "4.13.23",
         "zod": "4.6.7",
       },
@@ -72,17 +74,6 @@
         "@leash/core": "workspace:*",
         "drizzle-orm": "0.45.4",
         "postgres": "4.1.1",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "drizzle-kit": "0.31.11",
-      },
-    },
-    "packages/db": {
-      "name": "@leash/db",
-      "dependencies": {
-        "@leash/core": "workspace:*",
-        "drizzle-orm": "0.45.4",
         "zod": "4.6.7",
       },
       "devDependencies": {
@@ -320,8 +311,6 @@
     "@leash/core": ["@leash/core@workspace:packages/core"],
 
     "@leash/database": ["@leash/database@workspace:packages/database"],
-
-    "@leash/db": ["@leash/db@workspace:packages/db"],
 
     "@leash/email": ["@leash/email@workspace:packages/email"],
 

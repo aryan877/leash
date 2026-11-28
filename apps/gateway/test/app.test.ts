@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Approval, Decision, LeashEvent } from "@leash/core";
 import { createApp } from "../src/app";
+import { singleTenant } from "../src/tenancy";
 import { setup, shell } from "./helpers";
 
 const token = "test-token-0123456789";
@@ -9,8 +10,7 @@ const json = { "content-type": "application/json" };
 
 function harness() {
   const ctx = setup();
-  const app = createApp(ctx.service, {
-    token,
+  const app = createApp(singleTenant(ctx.service, { token }), {
     consoleOrigins: ["http://localhost:5190"],
     heartbeatMs: 20,
   });
@@ -148,7 +148,11 @@ describe("HTTP API", () => {
 
   test("health, capabilities, agents and unknown routes", async () => {
     const { app, post } = harness();
-    expect(await (await app.request("/health")).json()).toEqual({ ok: true, flagsmith: true });
+    expect(await (await app.request("/health")).json()).toEqual({
+      ok: true,
+      flagsmith: true,
+      multiTenant: false,
+    });
     const caps = (await (await app.request("/v1/capabilities")).json()) as {
       capabilities: { id: string; mode: string; flagsmithUrl: string }[];
       flagsmithUrl: string;

@@ -122,6 +122,11 @@ export class FakeFlagsmith implements FlagsProvider, FlagsmithControl {
   autonomyState: AutonomyState | null = null;
   readonly shipped: number[] = [];
 
+  async setCapability(flag: string, change: { enabled: boolean; value: string }) {
+    if (this.down || this.failWrites) throw new Error("Flagsmith write failed (fake)");
+    this.defaults_.set(flag, { enabled: change.enabled, value: change.value });
+  }
+
   async reportHealth(input: { feature: string; status: "healthy" | "unhealthy"; reason: string }) {
     this.healthReports.push(input);
   }

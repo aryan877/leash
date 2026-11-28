@@ -46,6 +46,8 @@ export interface FlagsmithControl {
   }): Promise<void>;
   /** Features whose latest Flagsmith health event is UNHEALTHY. */
   unhealthyFeatures?(): Promise<{ feature: string; since: string }[]>;
+  /** Sets a flag's environment default: enabled and remote value. */
+  setCapability?(flag: string, change: { enabled: boolean; value: string }): Promise<void>;
 }
 
 const toKill = (state: { enabled: boolean; value: string | null; updatedAt: string | null }) => ({
@@ -81,6 +83,9 @@ export function adminControl(
       );
     },
     urls: admin.urls,
+    async setCapability(flag, change) {
+      await admin.setFeatureState(flag, change);
+    },
 
     async autonomy() {
       const experiment = await findAutonomyExperiment(admin);

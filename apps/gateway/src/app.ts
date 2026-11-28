@@ -1,9 +1,9 @@
-import { timingSafeEqual } from "node:crypto";
 import { zValidator } from "@hono/zod-validator";
 import {
   AgentRefSchema,
   ApprovalAnswerSchema,
   ApprovalStatusSchema,
+  CapabilityIdSchema,
   DecideRequestSchema,
   type LeashEvent,
 } from "@leash/core";
@@ -14,24 +14,43 @@ import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { LeashError, type LeashService } from "./service";
+import { actorOf, type Caller, type Permission, permits, type Tenancy } from "./tenancy";
 
 export interface AppOptions {
-  token: string;
   consoleOrigins: string[];
   heartbeatMs?: number;
-  /** Secret Flagsmith signs environment webhooks with. Without it the webhook route is off. */
-  webhookSecret?: string;
-  /**
-   * Require the token on reads too (Authorization header, or `?token=` for EventSource). For a
-   * gateway reachable beyond loopback; the Flagsmith webhook stays open but signature-checked.
-   */
-  lockReads?: boolean;
 }
 
-type Env = { Bindings: { server?: Server<unknown> } };
+type Env = {
+  Bindings: { server?: Server<unknown> };
+  Variables: { caller: Caller; service: LeashService };
+};
 
 const KillRequestSchema = z.object({ on: z.boolean(), reason: z.string().max(500).optional() });
 const CompleteRequestSchema = z.object({ agent: AgentRefSchema.optional() });
+const GrantRequestSchema = z.object({
+  agentId: z.string().min(1),
+  capability: CapabilityIdSchema,
+  minutes: z.number().int().positive().max(240),
+});
+const PolicyRequestSchema = z
+  .object({
+    mode: z.enum(["ask", "deny"]).optional(),
+    maxGrantMinutes: z.number().int().positive().max(240).optional(),
+    enabledByDefault: z.boolean().optional(),
+  })
+  .refine(
+    (body) => Object.keys(body).length > 0,
+    "Send mode, maxGrantMinutes or enabledByDefault.",
+  );
+const ConnectRequestSchema = z.union([
+  z.object({ bundled: z.literal(true) }),
+  z.object({
+    apiUrl: z.url(),
+    adminKey: z.string().min(8),
+    organisationId: z.number().int().positive().optional(),
+  }),
+]);
 const ListQuery = z.object({ limit: z.coerce.number().int().positive().max(1000).optional() });
 const flag = z
   .enum(["1", "0", "true", "false"])
@@ -48,29 +67,59 @@ const validationHook = (result: { success: boolean; error?: { issues: unknown } 
 /** Long requests (held decisions, SSE) must not hit Bun's idle timeout. */
 const noIdleTimeout = (c: Context<Env>) => c.env?.server?.timeout(c.req.raw, 0);
 
-export function createApp(service: LeashService, options: AppOptions) {
-  const expected = Buffer.from(`Bearer ${options.token}`);
-  const tokenOk = (header: string | undefined) => {
-    if (!header) return false;
-    const given = Buffer.from(header);
-    return given.length === expected.length && timingSafeEqual(given, expected);
-  };
-  const requireToken: MiddlewareHandler<Env> = async (c, next) => {
-    if (!tokenOk(c.req.header("authorization"))) {
-      return c.json({ error: "Send Authorization: Bearer <LEASH_TOKEN>." }, 401);
-    }
-    await next();
-  };
-  /** Reads are open, but a wrong token is still rejected rather than ignored. */
-  const acceptToken: MiddlewareHandler<Env> = async (c, next) => {
-    const query = c.req.query("token");
-    const header = c.req.header("authorization") ?? (query ? `Bearer ${query}` : undefined);
-    if (header && !tokenOk(header)) return c.json({ error: "That LEASH_TOKEN is wrong." }, 401);
-    if (!header && options.lockReads) {
-      return c.json({ error: "Send Authorization: Bearer <LEASH_TOKEN> (or ?token=)." }, 401);
-    }
-    await next();
-  };
+const denied: Record<Permission, string> = {
+  view: "You're not allowed to see this organisation.",
+  decide: "Only agents (an lsh_ token) can ask for decisions.",
+  complete: "Only agents (an lsh_ token) can complete sessions.",
+  killOn: "Only owners, admins, approvers and agents can turn the kill switch on.",
+  approve: "Only owners, admins and approvers can answer requests.",
+  grant: "Only owners, admins and approvers can grant or revoke access.",
+  kill: "Only owners, admins and approvers can turn the kill switch off.",
+  policy: "Only owners and admins can change policies.",
+  members: "Only owners and admins can manage members.",
+  tokens: "Only owners and admins can manage agent tokens.",
+  flagsmith: "Only owners and admins can change the Flagsmith connection.",
+  orgSettings: "Only owners and admins can change organisation settings.",
+  deleteOrg: "Only the owner can delete the organisation.",
+};
+
+async function readJson(c: Context): Promise<unknown> {
+  const text = await c.req.text();
+  if (!text.trim()) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new LeashError(400, "Body is not JSON.");
+  }
+}
+
+export function createApp(tenancy: Tenancy, options: AppOptions) {
+  /** Authenticates, checks the role matrix, and binds the caller's organisation service. */
+  const need =
+    (permission: Permission): MiddlewareHandler<Env> =>
+    async (c, next) => {
+      const result = await tenancy.authenticate({
+        header: (name) => c.req.header(name),
+        query: (name) => c.req.query(name),
+      });
+      if (result === null) {
+        return c.json(
+          { error: "Send Authorization: Bearer <agent token> (or the console's internal token)." },
+          401,
+        );
+      }
+      if ("status" in result) return c.json({ error: result.error }, result.status);
+      if (!permits(result, permission)) {
+        // No credentials at all: say what to send, rather than "forbidden".
+        if (result.kind === "anonymous") {
+          return c.json({ error: "Send Authorization: Bearer <agent token or LEASH_TOKEN>." }, 401);
+        }
+        return c.json({ error: denied[permission] }, 403);
+      }
+      c.set("caller", result);
+      c.set("service", await tenancy.service(result.orgId));
+      await next();
+    };
 
   const app = new Hono<Env>();
 
@@ -79,7 +128,14 @@ export function createApp(service: LeashService, options: AppOptions) {
     cors({
       origin: options.consoleOrigins,
       allowMethods: ["GET", "POST", "OPTIONS"],
-      allowHeaders: ["Authorization", "Content-Type", "Last-Event-ID"],
+      allowHeaders: [
+        "Authorization",
+        "Content-Type",
+        "Last-Event-ID",
+        "x-leash-org-id",
+        "x-leash-user-id",
+        "x-leash-role",
+      ],
       maxAge: 600,
     }),
   );
@@ -90,21 +146,21 @@ export function createApp(service: LeashService, options: AppOptions) {
     return c.json({ error: "Leash hit an unexpected error." }, 500);
   });
 
-  app.get("/health", async (c) => c.json(await service.health()));
+  app.get("/health", async (c) => {
+    const result = await tenancy
+      .authenticate({ header: (name) => c.req.header(name), query: (name) => c.req.query(name) })
+      .catch(() => null);
+    const orgId = result && !("status" in result) ? result.orgId : undefined;
+    return c.json({ ...(await tenancy.health(orgId)), multiTenant: tenancy.multiTenant });
+  });
 
-  // Flagsmith calls this on every flag change; it can't send the bearer token, so the HMAC
-  // signature (X-Flagsmith-Signature) is the authentication.
-  app.post("/v1/flagsmith/webhook", async (c) => {
-    if (!options.webhookSecret) {
-      return c.json(
-        { error: "Set LEASH_WEBHOOK_SECRET (bootstrap does) to accept webhooks." },
-        503,
-      );
-    }
+  // Flagsmith calls these on every flag change. It can't send a bearer token, so the HMAC
+  // signature (X-Flagsmith-Signature) with the organisation's webhook secret is the credential.
+  const webhook = async (c: Context<Env>, orgId: string | undefined) => {
+    const target = await tenancy.webhook(orgId);
+    if (!target) return c.json({ error: "No webhook secret for this organisation." }, 404);
     const body = await c.req.text();
-    if (
-      !verifyFlagsmithSignature(body, c.req.header("x-flagsmith-signature"), options.webhookSecret)
-    ) {
+    if (!verifyFlagsmithSignature(body, c.req.header("x-flagsmith-signature"), target.secret)) {
       return c.json({ error: "Bad X-Flagsmith-Signature." }, 401);
     }
     let payload: unknown;
@@ -115,94 +171,162 @@ export function createApp(service: LeashService, options: AppOptions) {
     }
     const change = parseFlagsmithWebhook(payload);
     if (!change) return c.json({ ok: true, ignored: true });
-    service.onFlagsmithChange(change);
+    await (await tenancy.service(target.orgId)).onFlagsmithChange(change);
     return c.json({ ok: true });
-  });
+  };
+  app.post("/v1/flagsmith/webhook/:orgId", (c) => webhook(c, c.req.param("orgId")));
+  app.post("/v1/flagsmith/webhook", (c) => webhook(c, undefined));
 
   app.post(
     "/v1/decide",
-    requireToken,
+    need("decide"),
     zValidator("json", DecideRequestSchema, validationHook),
     async (c) => {
       const request = c.req.valid("json");
+      const caller = c.get("caller");
       if (request.wait) noIdleTimeout(c);
-      return c.json(await service.decide(request));
+      return c.json(
+        await c
+          .get("service")
+          .decide(request, caller.kind === "agent" ? { tokenId: caller.tokenId } : {}),
+      );
     },
   );
 
   app.get(
     "/v1/approvals",
-    acceptToken,
+    need("view"),
     zValidator(
       "query",
       ListQuery.extend({ status: ApprovalStatusSchema.optional() }),
       validationHook,
     ),
-    (c) => c.json(service.listApprovals(c.req.valid("query"))),
+    async (c) => c.json(await c.get("service").listApprovals(c.req.valid("query"))),
   );
 
   app.post(
     "/v1/approvals/:id",
-    requireToken,
+    need("approve"),
     zValidator("json", ApprovalAnswerSchema, validationHook),
-    async (c) => c.json(await service.answerApproval(c.req.param("id"), c.req.valid("json"))),
+    async (c) =>
+      c.json(
+        await c
+          .get("service")
+          .answerApproval(c.req.param("id"), c.req.valid("json"), actorOf(c.get("caller"))),
+      ),
   );
 
   app.get(
     "/v1/grants",
-    acceptToken,
+    need("view"),
     zValidator("query", ListQuery.extend({ active: flag }), validationHook),
-    (c) => c.json(service.listGrants(c.req.valid("query"))),
+    async (c) => c.json(await c.get("service").listGrants(c.req.valid("query"))),
   );
 
-  app.post("/v1/grants/:id/revoke", requireToken, async (c) =>
-    c.json(await service.revokeGrant(c.req.param("id"))),
+  app.post(
+    "/v1/grants",
+    need("grant"),
+    zValidator("json", GrantRequestSchema, validationHook),
+    async (c) =>
+      c.json(await c.get("service").createGrant(c.req.valid("json"), actorOf(c.get("caller")))),
   );
 
-  app.get("/v1/agents", acceptToken, async (c) => c.json(await service.agents()));
+  app.post("/v1/grants/:id/revoke", need("grant"), async (c) =>
+    c.json(await c.get("service").revokeGrant(c.req.param("id"), actorOf(c.get("caller")))),
+  );
 
-  app.post("/v1/sessions/:id/complete", requireToken, async (c) => {
+  app.get("/v1/agents", need("view"), async (c) => c.json(await c.get("service").agents()));
+
+  app.post("/v1/sessions/:id/complete", need("complete"), async (c) => {
     // The body is optional: {"agent": …} registers a session Leash hasn't seen yet.
-    const text = await c.req.text();
-    let raw: unknown = {};
-    try {
-      raw = text.trim() ? JSON.parse(text) : {};
-    } catch {
-      return c.json({ error: "Body is not JSON." }, 400);
-    }
-    const parsed = CompleteRequestSchema.safeParse(raw);
+    const parsed = CompleteRequestSchema.safeParse(await readJson(c));
     if (!parsed.success) {
       return c.json({ error: "Invalid request", issues: parsed.error.issues }, 400);
     }
-    return c.json(await service.completeSession(c.req.param("id"), parsed.data.agent));
+    return c.json(await c.get("service").completeSession(c.req.param("id"), parsed.data.agent));
   });
 
-  app.get("/v1/autonomy", acceptToken, async (c) => c.json(await service.autonomy()));
+  app.get("/v1/autonomy", need("view"), async (c) => c.json(await c.get("service").autonomy()));
 
-  app.post("/v1/autonomy/ship", requireToken, async (c) => c.json(await service.shipAutonomy()));
+  app.post("/v1/autonomy/ship", need("policy"), async (c) =>
+    c.json(await c.get("service").shipAutonomy(actorOf(c.get("caller")))),
+  );
 
-  app.get("/v1/capabilities", acceptToken, async (c) => c.json(await service.capabilities()));
-
-  app.get("/v1/kill", acceptToken, async (c) => c.json(await service.getKill()));
+  app.get("/v1/capabilities", need("view"), async (c) =>
+    c.json(await c.get("service").capabilities()),
+  );
 
   app.post(
-    "/v1/kill",
-    requireToken,
-    zValidator("json", KillRequestSchema, validationHook),
+    "/v1/policies/:capability",
+    need("policy"),
+    zValidator("json", PolicyRequestSchema, validationHook),
     async (c) => {
-      const { on, reason } = c.req.valid("json");
-      return c.json(await service.setKill(on, reason));
+      const capability = CapabilityIdSchema.safeParse(c.req.param("capability"));
+      if (!capability.success) return c.json({ error: "Unknown capability." }, 404);
+      return c.json(
+        await c
+          .get("service")
+          .setPolicy(capability.data, c.req.valid("json"), actorOf(c.get("caller"))),
+      );
     },
   );
 
+  app.get("/v1/kill", need("view"), async (c) => c.json(await c.get("service").getKill()));
+
+  // Anyone who may act can stop everything; only people can switch the stop off.
+  app.post(
+    "/v1/kill",
+    need("killOn"),
+    zValidator("json", KillRequestSchema, validationHook),
+    async (c) => {
+      const { on, reason } = c.req.valid("json");
+      const caller = c.get("caller");
+      if (!on && !permits(caller, "kill")) return c.json({ error: denied.kill }, 403);
+      return c.json(await c.get("service").setKill(on, reason, actorOf(caller)));
+    },
+  );
+
+  app.get("/v1/org/flagsmith", need("view"), async (c) => {
+    if (!tenancy.flagsmithStatus) return c.json({ error: "Single-tenant gateway." }, 404);
+    return c.json(await tenancy.flagsmithStatus(c.get("caller").orgId));
+  });
+
+  app.post("/v1/org/flagsmith/connect", need("flagsmith"), async (c) => {
+    if (!tenancy.connect) return c.json({ error: "Single-tenant gateway." }, 404);
+    const parsed = ConnectRequestSchema.safeParse(await readJson(c));
+    if (!parsed.success) {
+      return c.json({ error: "Invalid request", issues: parsed.error.issues }, 400);
+    }
+    const { orgId } = c.get("caller");
+    const actor = actorOf(c.get("caller"));
+    const connect = tenancy.connect.bind(tenancy);
+    if (!c.req.header("accept")?.includes("text/event-stream")) {
+      return c.json(await connect(orgId, parsed.data, actor));
+    }
+    // Live checklist: one `step` event per provisioning step, then `done` (or `error`).
+    noIdleTimeout(c);
+    return streamSSE(c, async (stream) => {
+      try {
+        const status = await connect(orgId, parsed.data, actor, (step) => {
+          void stream.writeSSE({ event: "step", data: JSON.stringify(step) });
+        });
+        await stream.writeSSE({ event: "done", data: JSON.stringify(status) });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        await stream.writeSSE({ event: "error", data: JSON.stringify({ error: message }) });
+      }
+    });
+  });
+
   app.get(
     "/v1/events",
-    acceptToken,
+    need("view"),
     zValidator("query", ListQuery.extend({ after: z.string().optional() }), validationHook),
-    (c) => {
+    async (c) => {
+      const service = c.get("service");
       const { limit, after } = c.req.valid("query");
       if (!c.req.header("accept")?.includes("text/event-stream")) {
-        return c.json(service.listEvents({ limit, afterId: after }));
+        return c.json(await service.listEvents({ limit, afterId: after }));
       }
       noIdleTimeout(c);
       const resumeFrom = c.req.header("last-event-id") ?? after;
@@ -228,7 +352,7 @@ export function createApp(service: LeashService, options: AppOptions) {
         // A reconnecting EventSource sends Last-Event-ID: replay what it missed.
         const sent = new Set<string>();
         if (resumeFrom) {
-          for (const event of service.listEvents({ afterId: resumeFrom, limit: 1000 })) {
+          for (const event of await service.listEvents({ afterId: resumeFrom, limit: 1000 })) {
             sent.add(event.id);
             await send(event);
           }

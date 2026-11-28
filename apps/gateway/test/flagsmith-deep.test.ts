@@ -4,6 +4,7 @@ import type { AutonomyExperiment, Decision, LeashEvent } from "@leash/core";
 import { parseFlagsmithWebhook } from "@leash/flagsmith";
 import { createApp } from "../src/app";
 import type { AutonomyState } from "../src/flagsmith";
+import { singleTenant } from "../src/tenancy";
 import { agent, answerNextApproval, setup, shell } from "./helpers";
 
 const MINUTE = 60_000;
@@ -25,8 +26,8 @@ describe("earned-autonomy experiment", () => {
     });
     expect(decision.reason).toStartWith("Allowed: earned-autonomy experiment, auto arm.");
     expect(experiments.exposures).toEqual([sessionId]);
-    expect(db.listApprovals()).toEqual([]);
-    expect(db.findSession("s-42")).toMatchObject({ id: sessionId, variant: "auto" });
+    expect(await db.listApprovals()).toEqual([]);
+    expect(await db.findSession("s-42")).toMatchObject({ id: sessionId, variant: "auto" });
   });
 
   test("ask arm: the normal ask flow, counted as a human interruption", async () => {
@@ -42,7 +43,10 @@ describe("earned-autonomy experiment", () => {
     // A retry joins the same approval: still one interruption.
     await service.decide(inSession(read));
     expect(experiments.events).toEqual([{ event: "human_interruptions", identity: sessionId }]);
-    expect(db.findSession(sessionId)).toMatchObject({ variant: "ask", humanInterruptions: 1 });
+    expect(await db.findSession(sessionId)).toMatchObject({
+      variant: "ask",
+      humanInterruptions: 1,
+    });
   });
 
   test("the experiment only decides when prod_db_read is the only thing in the way", async () => {
@@ -83,7 +87,7 @@ describe("earned-autonomy experiment", () => {
     await expect(service.completeSession("nobody")).rejects.toMatchObject({ status: 404 });
     const registered = await service.completeSession("new", { ...agent, sessionId: "new" });
     expect(registered.id).toBe(`${agent.id}#new`);
-    expect(db.findSession("new")?.tasksCompleted).toBe(1);
+    expect((await db.findSession("new"))?.tasksCompleted).toBe(1);
   });
 });
 
@@ -245,11 +249,10 @@ describe("Flagsmith webhook", () => {
 
   function harness() {
     const ctx = setup();
-    const app = createApp(ctx.service, {
-      token: "test-token-0123456789",
-      consoleOrigins: [],
-      webhookSecret: secret,
-    });
+    const app = createApp(
+      singleTenant(ctx.service, { token: "test-token-0123456789", webhookSecret: secret }),
+      { consoleOrigins: [] },
+    );
     const post = (body: string, signature = sign(body)) =>
       app.request("/v1/flagsmith/webhook", {
         method: "POST",

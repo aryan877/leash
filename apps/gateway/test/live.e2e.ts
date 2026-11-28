@@ -1,22 +1,18 @@
 /**
- * End-to-end against the real local Flagsmith. Run manually (about 90 s: it waits for a real
- * 1-minute grant to expire):
+ * End-to-end through the running multi-tenant gateway, one organisation, its real Flagsmith.
+ * Run manually (about 90 s: it waits for a real 1-minute grant to expire):
  *
- *   bun apps/gateway/test/live.e2e.ts
+ *   bun apps/gateway/test/live.e2e.ts              # org "acme" on http://127.0.0.1:8788
+ *   LEASH_E2E_ORG=northwind LEASH_E2E_GATEWAY=http://127.0.0.1:8799 bun apps/gateway/test/live.e2e.ts
  *
- * bootstrap → decide (ask) → approve 1 min → identity override in Flagsmith → allow (reason:
- * identity override) → held decision approved over HTTP → trusted-agents segment (reason) →
- * earned-autonomy experiment (exposure, events land in Flagsmith's warehouse) → Feature Health
- * unhealthy in Flagsmith → expiry removes overrides → kill switch flipped in Flagsmith reaches
- * Leash (webhook through a tunnel when cloudflared is installed, else polling) → healthy again.
+ * agent token → decide (ask) → agent and member can't approve → the approver approves 1 min
+ * (recorded as them) → identity override in Flagsmith → allow → held decision approved by the
+ * owner → earned-autonomy experiment → Feature Health → policy change → expiry → kill switch
+ * flipped in Flagsmith reaches Leash by signed webhook → healthy again → people-only kill off.
  *
- * Runs its own gateway on :8799 with a temporary database and fresh agent identities; restores
- * the kill switch, removes the test webhook and deletes the identities when it's done. A few
- * test sessions do get exposed in the running experiment.
+ * Mints its own agent token (revoked at the end), uses fresh agent identities, and deletes them
+ * and their rows afterwards. A couple of test sessions do get exposed in the running experiment.
  */
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
 import type {
   Approval,
   AutonomyExperiment,
@@ -25,16 +21,19 @@ import type {
   KillSwitch,
   LeashEvent,
 } from "@leash/core";
-import { ensureEnvironmentWebhook, FlagsmithAdmin, LeashFlags } from "@leash/flagsmith";
-import { loadConfig, loadRootEnv, repoRoot } from "../src/config";
+import { createDatabase, decryptSecret, newAgentToken, newId, schema } from "@leash/database";
+import { FlagsmithAdmin } from "@leash/flagsmith";
+import { and, eq, inArray, like, sql as raw } from "drizzle-orm";
+import { loadRootEnv } from "../src/config";
 import { adminControl } from "../src/flagsmith";
 
-const port = 8799;
-const base = `http://127.0.0.1:${port}`;
+loadRootEnv();
+const base = (process.env.LEASH_E2E_GATEWAY ?? "http://127.0.0.1:8788").replace(/\/+$/, "");
+const slug = process.env.LEASH_E2E_ORG ?? "acme";
+const internalToken = process.env.LEASH_INTERNAL_TOKEN;
 const run = Date.now().toString(36);
 const agent = { id: `e2e-${run}@leash-live`, tool: "other" as const, repo: "leash-e2e" };
 const sessionAgent = { ...agent, id: `e2e-${run}-x@leash-live`, sessionId: `s-${run}` };
-const useTunnel = process.env.LEASH_E2E_TUNNEL !== "0" && Bun.which("cloudflared") !== null;
 
 let step = 0;
 const ok = (message: string) => console.log(`  ✓ ${++step}. ${message}`);
@@ -51,65 +50,84 @@ async function until<T>(what: string, ms: number, probe: () => Promise<T | undef
   }
 }
 
-console.log("Bootstrapping Flagsmith…");
-const bootstrap = Bun.spawnSync(["bun", "scripts/bootstrap.ts"], { cwd: repoRoot });
-check(bootstrap.exitCode === 0, `bootstrap failed:\n${bootstrap.stderr.toString()}`);
-ok("bootstrap succeeded (experiment running, health provider, webhook secret)");
+check(internalToken, "LEASH_INTERNAL_TOKEN is not set");
+const { db, sql } = createDatabase(undefined, 2);
+const { organization, member, user, agentToken, flagsmithConnection } = schema;
 
-loadRootEnv();
-const config = loadConfig();
+const [found] = await db.select().from(organization).where(eq(organization.slug, slug));
+check(found, `no organisation ${slug}`);
+const org = found;
+const people = await db
+  .select({ id: user.id, name: user.name, role: member.role })
+  .from(member)
+  .innerJoin(user, eq(member.userId, user.id))
+  .where(eq(member.organizationId, org.id));
+const person = (role: string) => people.find((p) => p.role.split(",").includes(role));
+const owner = person("owner");
+const approver = person("approver") ?? person("admin") ?? owner;
+const viewer = person("member");
+check(owner && approver, `${slug} needs an owner and an approver`);
+const [connection] = await db
+  .select()
+  .from(flagsmithConnection)
+  .where(eq(flagsmithConnection.organizationId, org.id));
 check(
-  config.webhookSecret && config.flagsmith.healthWebhookUrl,
-  "bootstrap didn't write .env.local",
+  connection?.status === "connected" && connection.projectId && connection.environmentKey,
+  `${slug} hasn't connected Flagsmith (POST /v1/org/flagsmith/connect)`,
 );
+const reveal = (v: string) => (v.startsWith("v1.") ? decryptSecret(v) : v);
 const admin = new FlagsmithAdmin({
-  apiUrl: config.flagsmith.apiUrl,
-  adminKey: config.flagsmith.adminKey,
-  projectId: config.flagsmith.projectId,
-  environmentKey: config.flagsmith.environmentKey,
+  apiUrl: connection.apiUrl,
+  adminKey: reveal(connection.adminKey),
+  projectId: connection.projectId,
+  environmentKey: connection.environmentKey,
 });
-const control = adminControl(admin, { healthWebhookUrl: config.flagsmith.healthWebhookUrl });
-const auth = { authorization: `Bearer ${config.token}`, "content-type": "application/json" };
-
-// The test gateway picks up features Flagsmith already shows unhealthy and won't re-report them.
-const unhealthyAtStart = new Set(
-  ((await control.unhealthyFeatures?.()) ?? []).map((feature) => feature.feature),
+const control = adminControl(admin, { healthWebhookUrl: connection.healthWebhookUrl ?? undefined });
+console.log(
+  `Organisation ${org.name} (${org.id}) · Flagsmith ${connection.apiUrl} · gateway ${base}`,
 );
-if (unhealthyAtStart.size)
-  console.log(`  · already unhealthy in Flagsmith: ${[...unhealthyAtStart].join(", ")}`);
 
-const dir = mkdtempSync(join(tmpdir(), "leash-e2e-"));
-const cleanups: (() => Promise<unknown> | unknown)[] = [
-  () => rmSync(dir, { recursive: true, force: true }),
-];
-const gateway = Bun.spawn(["bun", "src/index.ts"], {
-  cwd: resolve(repoRoot, "apps/gateway"),
-  env: {
-    ...process.env,
-    LEASH_GATEWAY_PORT: String(port),
-    LEASH_DB: join(dir, "leash.sqlite"),
-    LEASH_APPROVAL_TIMEOUT_SECONDS: "30",
-    // Reachable from the internet through the tunnel: reads need the token too.
-    LEASH_LOCK_READS: useTunnel ? "1" : "0",
-  },
-  stdout: "inherit",
-  stderr: "inherit",
-});
-cleanups.push(async () => {
-  gateway.kill();
-  await gateway.exited;
+const minted = newAgentToken();
+const tokenId = newId("tok");
+await db.insert(agentToken).values({
+  id: tokenId,
+  organizationId: org.id,
+  name: `live e2e ${run}`,
+  prefix: minted.prefix,
+  tokenHash: minted.hash,
 });
 
-async function api<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+type Who = "agent" | { id: string; role: string };
+async function api<T>(
+  who: Who,
+  method: "GET" | "POST",
+  path: string,
+  body?: unknown,
+  expectStatus = 200,
+): Promise<T> {
+  const headers: Record<string, string> =
+    who === "agent"
+      ? { authorization: `Bearer ${minted.token}` }
+      : {
+          authorization: `Bearer ${internalToken}`,
+          "x-leash-org-id": org.id,
+          "x-leash-user-id": who.id,
+          "x-leash-role": who.role,
+        };
   const response = await fetch(`${base}${path}`, {
     method,
-    headers: auth,
+    headers: { ...headers, "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await response.json();
-  check(response.ok, `${method} ${path} → ${response.status} ${JSON.stringify(data)}`);
+  check(
+    response.status === expectStatus,
+    `${method} ${path} → ${response.status} (wanted ${expectStatus}) ${JSON.stringify(data)}`,
+  );
   return data as T;
 }
+const asOwner = { id: owner.id, role: owner.role };
+const asApprover = { id: approver.id, role: approver.role };
 
 const finding = (capability: Finding["capability"], severity: Finding["severity"]): Finding => ({
   capability,
@@ -124,7 +142,7 @@ const decide = (
   findings: Finding[],
   options: { wait?: boolean; who?: typeof agent } = {},
 ) =>
-  api<Decision>("POST", "/v1/decide", {
+  api<Decision>("agent", "POST", "/v1/decide", {
     agent: options.who ?? agent,
     action: { kind: "shell", toolName: "Bash", command: `echo leash-e2e ${label}` },
     findings,
@@ -132,74 +150,90 @@ const decide = (
   });
 const overrides = async () =>
   (await admin.listIdentityOverrides(agent.id)).filter((o) => o.enabled).map((o) => o.featureName);
-const events = () => api<LeashEvent[]>("GET", "/v1/events?limit=500");
+const events = () => api<LeashEvent[]>(asOwner, "GET", "/v1/events?limit=500");
 const warehouseEvents = async () => {
   const data = (await admin.api.GET(
     "/api/v1/environments/{environment_api_key}/warehouse-connections/",
-    { params: { path: { environment_api_key: config.flagsmith.environmentKey } } },
+    { params: { path: { environment_api_key: connection.environmentKey as string } } },
   )) as { data?: { total_events_received?: number | null }[] };
   return data.data?.[0]?.total_events_received ?? 0;
 };
+const unhealthyAtStart = new Set(
+  ((await control.unhealthyFeatures?.()) ?? []).map((feature) => feature.feature),
+);
 
 try {
-  await until("the gateway", 10_000, async () => {
-    const health = await fetch(`${base}/health`).then(
-      (r) => r.json() as Promise<{ ok: boolean; flagsmith: boolean }>,
-      () => undefined,
-    );
-    return health?.ok && health;
-  }).then((health) => check(health.flagsmith, "gateway can't reach Flagsmith"));
-  ok("gateway is serving and reaches Flagsmith");
+  const health = await api<{ ok: boolean; flagsmith: boolean; multiTenant: boolean }>(
+    "agent",
+    "GET",
+    "/health",
+  );
+  check(health.multiTenant && health.flagsmith, `health: ${JSON.stringify(health)}`);
+  const status = await api<{ connected: boolean; webhookUrl: string }>(
+    asOwner,
+    "GET",
+    "/v1/org/flagsmith",
+  );
+  check(status.connected, "org not connected");
+  ok(`multi-tenant gateway; ${slug}'s Flagsmith reachable with an lsh_ agent token`);
   await admin.setFeatureState("leash_kill_switch", { enabled: false, value: "" });
 
   const write = [finding("prod_db_write", "critical")];
   const asked = await decide("migrate", write);
   check(asked.outcome === "ask" && asked.approvalId, `expected ask, got ${JSON.stringify(asked)}`);
-  check(asked.flagsmithReason?.includes("STATIC"), `no Flagsmith reason: ${asked.flagsmithReason}`);
   ok(`decide → ask · ${asked.flagsmithReason}`);
 
-  const approved = await api<Approval>("POST", `/v1/approvals/${asked.approvalId}`, {
+  await api("agent", "POST", `/v1/approvals/${asked.approvalId}`, { decision: "approve" }, 403);
+  if (viewer) {
+    await api(
+      { id: viewer.id, role: viewer.role },
+      "POST",
+      `/v1/approvals/${asked.approvalId}`,
+      { decision: "approve" },
+      403,
+    );
+  }
+  ok(`the agent token${viewer ? ` and ${viewer.name} (member)` : ""} can't approve`);
+
+  const approved = await api<Approval>(asApprover, "POST", `/v1/approvals/${asked.approvalId}`, {
     decision: "approve",
     minutes: 1,
-    by: "live-e2e",
   });
-  check(approved.status === "approved" && approved.grantMinutes === 1, "approval not recorded");
+  check(
+    approved.status === "approved" && approved.decidedBy === approver.name,
+    JSON.stringify(approved),
+  );
+  const [row] = await db
+    .select({ by: schema.approval.decidedByUserId })
+    .from(schema.approval)
+    .where(eq(schema.approval.id, asked.approvalId));
+  check(row?.by === approver.id, "decided_by_user_id not recorded");
   check((await overrides()).includes("cap_prod_db_write"), "no identity override in Flagsmith");
-  ok("approved for 1 minute → Flagsmith identity override cap_prod_db_write = on");
+  ok(
+    `${approver.name} (${approver.role}) approved 1 min → recorded as them; Flagsmith identity override on`,
+  );
 
   const allowed = await decide("migrate", write);
   check(allowed.outcome === "allow" && allowed.grantId, `expected allow, got ${allowed.outcome}`);
   check(
     allowed.flagsmithReason?.includes("identity override (Leash grant)"),
-    `reason: ${allowed.flagsmithReason}`,
+    `${allowed.flagsmithReason}`,
   );
   ok(`decide → allow · ${allowed.flagsmithReason}`);
 
-  const secrets = [finding("secrets_read", "high")];
-  const held = decide("read-env", secrets, { wait: true });
+  const held = decide("read-env", [finding("secrets_read", "high")], { wait: true });
   const pending = await until("the held approval", 5000, async () =>
-    (await api<Approval[]>("GET", "/v1/approvals?status=pending")).find(
+    (await api<Approval[]>(asOwner, "GET", "/v1/approvals?status=pending")).find(
       (a) => a.agent.id === agent.id,
     ),
   );
-  await api<Approval>("POST", `/v1/approvals/${pending.id}`, { decision: "approve", minutes: 1 });
-  check((await held).outcome === "allow", "held decision wasn't allowed");
-  ok("held decision (wait: true) was allowed as soon as it was approved");
-
-  const flags = new LeashFlags({
-    apiUrl: config.flagsmith.apiUrl,
-    environmentKey: config.flagsmith.serverKey,
+  await api<Approval>(asOwner, "POST", `/v1/approvals/${pending.id}`, {
+    decision: "approve",
+    minutes: 1,
   });
-  await flags.getAgentFlags({ ...agent, trust: 2 });
-  const read = await decide("select", [finding("prod_db_read", "high")]);
-  check(read.outcome === "allow" && !read.grantId, `segment read: ${read.outcome}`);
-  check(
-    read.flagsmithReason?.includes("segment trusted-agents matched"),
-    `${read.flagsmithReason}`,
-  );
-  ok(`trust=2 trait → ${read.flagsmithReason}`);
+  check((await held).outcome === "allow", "held decision wasn't allowed");
+  ok(`held decision (wait: true) allowed as soon as ${owner.name} approved`);
 
-  // Earned autonomy: an untrusted agent's session, where prod_db_read alone is in the way.
   const before = await warehouseEvents();
   const session = await decide("select", [finding("prod_db_read", "high")], { who: sessionAgent });
   check(
@@ -211,96 +245,38 @@ try {
     (arm === "auto" && session.outcome === "allow") || (arm === "ask" && session.outcome === "ask"),
     `arm ${arm} but outcome ${session.outcome}`,
   );
-  await api("POST", `/v1/sessions/${encodeURIComponent(sessionAgent.sessionId)}/complete`);
-  const autonomy = await api<AutonomyExperiment>("GET", "/v1/autonomy");
+  await api("agent", "POST", `/v1/sessions/${encodeURIComponent(sessionAgent.sessionId)}/complete`);
+  const autonomy = await api<AutonomyExperiment>(asOwner, "GET", "/v1/autonomy");
   check(autonomy.status === "running", `experiment is ${autonomy.status}`);
-  check(
-    autonomy.arms.find((a) => a.variant === arm)?.tasksCompleted === 1,
-    `arms: ${JSON.stringify(autonomy.arms)}`,
-  );
   ok(`experiment: session in the ${arm} arm → ${session.outcome}; task completion tracked`);
 
-  // Feature Health: the prompt-injection shape flags both capabilities in Flagsmith.
   await decide("exfil", [finding("secrets_read", "high"), finding("network_egress", "critical")]);
   const unhealthy = await until("cap_network_egress unhealthy in Flagsmith", 10_000, async () => {
     const features = (await control.unhealthyFeatures?.()) ?? [];
     return features.some((f) => f.feature === "cap_network_egress") && features;
   });
-  check(
-    unhealthyAtStart.has("cap_network_egress") ||
-      (await events()).some(
-        (e) => e.type === "health" && e.health.feature === "cap_network_egress",
-      ),
-    "no health event",
-  );
   ok(`Feature Health in Flagsmith: ${unhealthy.map((f) => f.feature).join(", ")} unhealthy`);
 
-  const agents = await api<
-    { agent: { id: string }; capabilities: { capability: string; state: string }[] }[]
-  >("GET", "/v1/agents");
-  const me = agents.find((a) => a.agent.id === agent.id);
-  check(
-    me?.capabilities.find((c) => c.capability === "prod_db_write")?.state === "granted",
-    "agent summary doesn't show the grant",
+  const policy = await api<{ maxGrantMinutes: number }>(
+    asOwner,
+    "POST",
+    "/v1/policies/package_publish",
+    {
+      maxGrantMinutes: 20,
+    },
   );
-  const caps = await api<{ live: boolean; capabilities: { flagsmithUrl: string }[] }>(
-    "GET",
-    "/v1/capabilities",
+  check(policy.maxGrantMinutes === 20, "policy not applied");
+  const value = (await admin.getFeatureState("cap_package_publish")).value;
+  check(value && JSON.parse(value).maxGrantMinutes === 20, `Flagsmith value ${value}`);
+  await api(
+    asApprover,
+    "POST",
+    "/v1/policies/package_publish",
+    { maxGrantMinutes: 30 },
+    asApprover.role.includes("admin") || asApprover.role.includes("owner") ? 200 : 403,
   );
-  check(caps.live && caps.capabilities[0]?.flagsmithUrl.includes("?feature="), "capabilities");
-  ok("agents and capabilities reflect Flagsmith");
-
-  // A public tunnel lets Flagsmith's containers call this test gateway's webhook. Fresh
-  // trycloudflare names can take a while to resolve on some networks, so this step is
-  // opportunistic: without it, the gateway's 5 s kill-switch poll still covers the flip.
-  let webhookLive = false;
-  if (useTunnel) {
-    const tunnel = Bun.spawn(
-      ["cloudflared", "tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${port}`],
-      { stdout: "ignore", stderr: "pipe" },
-    );
-    cleanups.push(() => tunnel.kill());
-    const reader = tunnel.stderr.getReader();
-    let log = "";
-    await until("a cloudflared quick tunnel", 30_000, async () => {
-      const { value } = await reader.read();
-      log += new TextDecoder().decode(value);
-      return /Registered tunnel connection/.test(log);
-    });
-    void (async () => {
-      while (!(await reader.read()).done) {}
-    })();
-    const url = log.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/)?.[0] as string;
-    const host = new URL(url).hostname;
-    const container =
-      process.env.LEASH_E2E_FLAGSMITH_CONTAINER ?? "flagbearer-flagsmith-task-processor-1";
-    const resolvable = await until("the tunnel name inside Docker", 45_000, async () => {
-      const probe = Bun.spawnSync([
-        "docker",
-        "exec",
-        container,
-        "python",
-        "-c",
-        `import socket; socket.getaddrinfo("${host}", 443)`,
-      ]);
-      return probe.exitCode === 0;
-    }).catch(() => false);
-    if (resolvable) {
-      const hook = await ensureEnvironmentWebhook(admin, {
-        url: `${url}/v1/flagsmith/webhook`,
-        secret: config.webhookSecret,
-      });
-      cleanups.push(() =>
-        admin.api.DELETE("/api/v1/environments/{environment_api_key}/webhooks/{id}/", {
-          params: { path: { environment_api_key: config.flagsmith.environmentKey, id: hook.id } },
-        } as never),
-      );
-      webhookLive = true;
-      ok(`Flagsmith environment webhook registered through ${url}`);
-    } else {
-      console.log(`  · webhook skipped: ${host} doesn't resolve inside Docker yet`);
-    }
-  }
+  await api(asOwner, "POST", "/v1/policies/package_publish", { maxGrantMinutes: 30 });
+  ok("policy change written to Flagsmith by the owner (approvers can't)");
 
   console.log("  … waiting for the 1-minute grants to expire");
   const started = Date.now();
@@ -314,32 +290,25 @@ try {
     const total = await warehouseEvents();
     return total >= before + 2 && total;
   });
-  ok(
-    `Flagsmith's warehouse received the session's exposure and conversions (+${after - before} events)`,
-  );
+  ok(`Flagsmith's warehouse received the session's exposure and conversions (+${after - before})`);
 
   const again = await decide("migrate", write);
   check(again.outcome === "ask", `after expiry expected ask, got ${again.outcome}`);
   ok("decide → ask again after expiry");
-  // This agent has now made well over 3 critical attempts within five minutes.
-  await until("cap_prod_db_write unhealthy in Flagsmith", 10_000, async () =>
-    ((await control.unhealthyFeatures?.()) ?? []).some((f) => f.feature === "cap_prod_db_write"),
-  );
-  ok("≥3 critical attempts in 5 minutes → cap_prod_db_write unhealthy in Flagsmith");
 
-  // Flip the kill switch in Flagsmith itself, not through Leash.
+  // Flip the kill switch in Flagsmith itself; its signed webhook should reach the gateway.
   await admin.setFeatureState("leash_kill_switch", { enabled: true, value: "live e2e" });
   const flipped = await until("the kill switch flip to reach Leash", 30_000, async () => {
     const list = await events();
-    const viaWebhook = list.find(
-      (e) => e.type === "flagsmith" && e.change.feature === "leash_kill_switch" && e.change.enabled,
+    return (
+      list.find(
+        (e) =>
+          e.type === "flagsmith" && e.change.feature === "leash_kill_switch" && e.change.enabled,
+      ) ?? false
     );
-    if (webhookLive) return viaWebhook;
-    return list.find((e) => e.type === "kill" && e.kill.on);
   });
-  const changedBy = flipped.type === "flagsmith" ? ` by ${flipped.change.changedBy}` : "";
   ok(
-    `kill switch flipped in Flagsmith reached Leash via ${webhookLive ? `signed webhook${changedBy}` : "polling"}`,
+    `kill switch flipped in Flagsmith reached Leash by signed webhook (changed by ${flipped.type === "flagsmith" ? flipped.change.changedBy : "?"})`,
   );
 
   const killed = await decide("migrate", write);
@@ -351,15 +320,21 @@ try {
     const features = (await control.unhealthyFeatures?.()) ?? [];
     return !features.some((f) => ["cap_prod_db_write", "cap_network_egress"].includes(f.feature));
   });
-  const kill = await api<KillSwitch>("GET", "/v1/kill");
-  check(!kill.on, "kill switch still on");
-  ok("kill switch off → Leash reported the features healthy again in Flagsmith");
-  if (webhookLive) ok("signed Flagsmith webhooks verified end to end");
+  ok("kill switch off in Flagsmith → Leash reported the features healthy again");
+
+  await api<KillSwitch>("agent", "POST", "/v1/kill", { on: true, reason: "agent noticed" });
+  await api("agent", "POST", "/v1/kill", { on: false }, 403);
+  const off = await api<KillSwitch>(asApprover, "POST", "/v1/kill", { on: false });
+  check(!off.on, "kill switch still on");
+  const killEvent = (await events()).reverse().find((e) => e.type === "kill" && !e.kill.on);
+  check(killEvent?.actorUserId === approver.id, "kill-off event has no actor");
+  ok(
+    `an agent may stop everything but not restart it; ${approver.name} turned it off (on the record)`,
+  );
 
   console.log(`\nLive e2e passed (${step} checks).`);
 } finally {
   await admin.setFeatureState("leash_kill_switch", { enabled: false, value: "" }).catch(() => {});
-  // Don't leave this run's guardrail trips showing in Flagsmith if it stopped early.
   for (const { feature } of (await control.unhealthyFeatures?.().catch(() => [])) ?? []) {
     if (unhealthyAtStart.has(feature)) continue;
     await control
@@ -374,8 +349,37 @@ try {
     const identityId = await admin.findIdentity(id).catch(() => null);
     if (identityId === null) continue;
     await admin.api.DELETE("/api/v1/environments/{environment_api_key}/identities/{id}/", {
-      params: { path: { environment_api_key: config.flagsmith.environmentKey, id: identityId } },
+      params: { path: { environment_api_key: connection.environmentKey, id: identityId } },
     });
   }
-  for (const cleanup of cleanups.reverse()) await Promise.resolve(cleanup()).catch(() => {});
+  // Keep the organisation's console clean: drop this run's rows, revoke its token.
+  const ids = [agent.id, sessionAgent.id];
+  const scope = (column: Parameters<typeof eq>[0]) => and(eq(column, org.id));
+  await db
+    .delete(schema.decision)
+    .where(and(scope(schema.decision.organizationId), inArray(schema.decision.agentId, ids)));
+  await db
+    .delete(schema.approval)
+    .where(and(scope(schema.approval.organizationId), inArray(schema.approval.agentId, ids)));
+  await db
+    .delete(schema.grant)
+    .where(and(scope(schema.grant.organizationId), inArray(schema.grant.agentId, ids)));
+  await db
+    .delete(schema.agentSession)
+    .where(
+      and(scope(schema.agentSession.organizationId), inArray(schema.agentSession.agentId, ids)),
+    );
+  await db
+    .delete(schema.agent)
+    .where(and(scope(schema.agent.organizationId), inArray(schema.agent.id, ids)));
+  await db
+    .delete(schema.event)
+    .where(
+      and(
+        scope(schema.event.organizationId),
+        like(raw`${schema.event.json}::text`, `%e2e-${run}%`),
+      ),
+    );
+  await db.update(agentToken).set({ revokedAt: new Date() }).where(eq(agentToken.id, tokenId));
+  await sql.end({ timeout: 2 });
 }

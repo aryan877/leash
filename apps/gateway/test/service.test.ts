@@ -11,7 +11,7 @@ describe("decide", () => {
     expect(decision.outcome).toBe("allow");
     expect(decision.reason).toBe("Allowed: nothing risky here.");
     expect(fake.evaluations).toHaveLength(0);
-    expect(db.listDecisions().map((d) => d.id)).toEqual([decision.id]);
+    expect((await db.listDecisions()).map((d) => d.id)).toEqual([decision.id]);
     expect(events.map((e) => e.type)).toEqual(["decision"]);
   });
 
@@ -54,7 +54,7 @@ describe("decide", () => {
     expect(decision.reason).toBe(
       "Blocked: infra_destroy is set to deny for claude-code@aryans-mac, so Leash refuses without asking. This command deletes a production volume. Only a human turning cap_infra_destroy on in Flagsmith can allow it.",
     );
-    expect(db.listApprovals()).toEqual([]);
+    expect(await db.listApprovals()).toEqual([]);
   });
 
   test("a capability on by default or through a segment is allowed with no grant", async () => {
@@ -79,8 +79,8 @@ describe("decide", () => {
     );
     const retry = await service.decide(shell("npx prisma migrate reset --force", false));
     expect(retry.approvalId).toBe(first.approvalId as string);
-    expect(db.listApprovals({ status: "pending" })).toHaveLength(1);
-    expect(db.getAgent(agent.id)?.decisions).toEqual({ allowed: 0, denied: 0, asked: 1 });
+    expect(await db.listApprovals({ status: "pending" })).toHaveLength(1);
+    expect((await db.getAgent(agent.id))?.decisions).toEqual({ allowed: 0, denied: 0, asked: 1 });
   });
 });
 
@@ -95,10 +95,10 @@ describe("approvals", () => {
     );
     expect(fake.hasOverride(agent.id, "secrets_read")).toBe(true);
     expect(fake.hasOverride(agent.id, "network_egress")).toBe(true);
-    const approval = db.getApproval(decision.approvalId as string);
+    const approval = await db.getApproval(decision.approvalId as string);
     expect(approval?.status).toBe("approved");
     expect(approval?.grantMinutes).toBe(15);
-    const grants = db.listGrants({ active: true, now: nowIso() });
+    const grants = await db.listGrants({ active: true, now: nowIso() });
     expect(grants.map((g) => g.capability).sort()).toEqual(["network_egress", "secrets_read"]);
     expect(grants.every((g) => g.expiresAt === "2026-11-28T10:15:00.000Z")).toBe(true);
     expect(grants.map((g) => g.id)).toContain(decision.grantId as string);
@@ -132,7 +132,7 @@ describe("approvals", () => {
     expect(decision.reason).toStartWith(
       "Blocked: prod_db_write is off for claude-code@aryans-mac and nobody answered within 0 s.",
     );
-    expect(db.getApproval(decision.approvalId as string)?.status).toBe("expired");
+    expect((await db.getApproval(decision.approvalId as string))?.status).toBe("expired");
     await expect(
       service.answerApproval(decision.approvalId as string, { decision: "approve" }),
     ).rejects.toMatchObject({ status: 409 });
@@ -146,8 +146,8 @@ describe("approvals", () => {
       service.answerApproval(asked.approvalId as string, { decision: "approve" }),
     ).rejects.toMatchObject({ status: 502 });
     await Bun.sleep(0);
-    expect(db.getApproval(asked.approvalId as string)?.status).toBe("pending");
-    expect(db.listGrants({ now: "2026-11-28T10:00:00.000Z" })).toEqual([]);
+    expect((await db.getApproval(asked.approvalId as string))?.status).toBe("pending");
+    expect(await db.listGrants({ now: "2026-11-28T10:00:00.000Z" })).toEqual([]);
   });
 
   test("answers for unknown approvals are 404", async () => {
@@ -212,8 +212,8 @@ describe("grants", () => {
     expect(ctx.fake.hasOverride(agent.id, "prod_db_write")).toBe(true);
     const still = await ctx.service.decide(shell("npx prisma migrate reset --force", false));
     expect(still.outcome).toBe("allow");
-    expect(ctx.db.getGrant(still.grantId as string)?.approvalId).toBe(
-      ctx.db.getGrant(second)?.approvalId as string,
+    expect((await ctx.db.getGrant(still.grantId as string))?.approvalId).toBe(
+      (await ctx.db.getGrant(second))?.approvalId as string,
     );
     ctx.advance(5 * MINUTE);
     expect(await ctx.service.endDueGrants()).toHaveLength(2);
@@ -254,7 +254,7 @@ describe("failing closed", () => {
     expect(decision.reason).toStartWith(
       "Leash can't reach Flagsmith to check secrets_read for claude-code@aryans-mac, so your tool's own permission prompt decides.",
     );
-    expect(db.listApprovals()).toEqual([]);
+    expect(await db.listApprovals()).toEqual([]);
   });
 });
 

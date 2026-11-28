@@ -19,7 +19,6 @@ import {
   type KillSwitch,
   type LeashEvent,
 } from "@leash/core";
-import type { LeashDb, SessionRecord } from "@leash/db";
 import {
   type AgentFlags,
   type AgentIdentity,
@@ -33,6 +32,7 @@ import {
 import type { AutonomyState, FlagsmithControl } from "./flagsmith";
 import { type HealthChange, HealthMonitor, type HealthOptions } from "./health";
 import { explainEvaluation, reasons } from "./reasons";
+import type { SessionRecord, Store } from "./store";
 
 /** An error with an HTTP status the API can return as is. */
 export class LeashError extends Error {
@@ -45,10 +45,21 @@ export class LeashError extends Error {
   }
 }
 
-export interface ServiceOptions {
-  db: LeashDb;
+/** The person behind a human action (approve, deny, grant, revoke, kill, ship, policy). */
+export interface Actor {
+  userId?: string;
+  name?: string;
+}
+
+/** One organisation's Flagsmith: evaluation, admin writes, and Experimentation. */
+export interface FlagsmithClients {
   flags: FlagsProvider;
   control: FlagsmithControl;
+  experiments?: ExperimentProvider;
+}
+
+export interface ServiceOptions extends FlagsmithClients {
+  store: Store;
   /** Defaults to core's `classify()`. */
   classify?: (action: ActionInput) => Finding[];
   now?: () => Date;
@@ -56,10 +67,10 @@ export interface ServiceOptions {
   approvalTimeoutMs: number;
   /** Grant length when the human doesn't pick one (still capped per capability). */
   defaultGrantMinutes?: number;
-  /** Flagsmith Experimentation (exposures + conversion events). Off when absent. */
-  experiments?: ExperimentProvider;
   /** Guardrail thresholds for Feature Health (defaults: 3 critical attempts / 5 min, 15 quiet min). */
   health?: Omit<HealthOptions, "report" | "now">;
+  /** Called once for every new approval (e.g. to email the people who can answer it). */
+  onApprovalCreated?: (approval: Approval) => void;
   log?: (message: string) => void;
 }
 
@@ -139,9 +150,10 @@ const identityOf = (agent: AgentRef): AgentIdentity => ({
 });
 
 export class LeashService {
-  private readonly db: LeashDb;
-  private readonly flags: FlagsProvider;
-  private readonly control: FlagsmithControl;
+  private readonly store: Store;
+  private flags: FlagsProvider;
+  private control: FlagsmithControl;
+  private experiments: ExperimentProvider | undefined;
   private readonly classify: (action: ActionInput) => Finding[];
   private readonly now: () => Date;
   private readonly log: (message: string) => void;
@@ -152,12 +164,15 @@ export class LeashService {
   private timer: ReturnType<typeof setInterval> | undefined;
   private lastAutonomyRefresh = 0;
   private lastChange: { key: string; at: number } | undefined;
+  /** Who revoked a grant, until the scheduler records its end. */
+  private readonly pendingActor = new Map<string, string | undefined>();
   readonly guardrails: HealthMonitor;
 
   constructor(private readonly options: ServiceOptions) {
-    this.db = options.db;
+    this.store = options.store;
     this.flags = options.flags;
     this.control = options.control;
+    this.experiments = options.experiments;
     this.classify = options.classify ?? ((action) => coreClassify(action));
     this.now = options.now ?? (() => new Date());
     this.log = options.log ?? ((message) => console.warn(`[leash] ${message}`));
@@ -168,6 +183,14 @@ export class LeashService {
     });
   }
 
+  /** Swaps in a new Flagsmith connection without dropping waiting requests or listeners. */
+  reconfigure(clients: FlagsmithClients) {
+    this.flags = clients.flags;
+    this.control = clients.control;
+    this.experiments = clients.experiments;
+    this.lastKill = undefined;
+  }
+
   // Events
 
   subscribe(listener: (event: LeashEvent) => void): () => void {
@@ -176,12 +199,17 @@ export class LeashService {
   }
 
   listEvents(options: { limit?: number; afterId?: string } = {}) {
-    return this.db.listEvents(options);
+    return this.store.listEvents(options);
   }
 
-  private emit(input: EventInput): LeashEvent {
-    const event = { ...input, id: newId("evt"), at: this.iso() } as LeashEvent;
-    this.db.insertEvent(event);
+  private async emit(input: EventInput, actorUserId?: string): Promise<LeashEvent> {
+    const event = {
+      ...input,
+      id: newId("evt"),
+      at: this.iso(),
+      ...(actorUserId && { actorUserId }),
+    } as LeashEvent;
+    await this.store.insertEvent(event, actorUserId);
     for (const listener of this.listeners) {
       try {
         listener(event);
@@ -198,12 +226,15 @@ export class LeashService {
 
   // Decisions
 
-  async decide(request: DecideRequest): Promise<Decision> {
+  async decide(request: DecideRequest, context: { tokenId?: string } = {}): Promise<Decision> {
     const { agent, action } = request;
     const findings = mergeFindings(this.classify(action), request.findings ?? []);
     let experiment: Decision["experiment"];
     const finish = (verdict: Omit<Decision, "id" | "at" | "agent" | "action" | "findings">) =>
-      this.record({ agent, action, findings, ...(experiment && { experiment }), ...verdict });
+      this.record(
+        { agent, action, findings, ...(experiment && { experiment }), ...verdict },
+        context.tokenId,
+      );
 
     if (findings.length === 0) {
       return finish({ outcome: "allow", reason: reasons.ordinary(), killSwitch: false });
@@ -236,9 +267,9 @@ export class LeashService {
       }
     }
 
-    const { approval, created } = this.openApproval(agent, action, findings);
+    const { approval, created } = await this.openApproval(agent, action, findings);
     if (created) {
-      this.db.touchSession(sessionOf(agent), this.iso(), { humanInterruptions: 1 });
+      await this.store.touchSession(sessionOf(agent), this.iso(), { humanInterruptions: 1 });
       this.track("human_interruptions", sessionIdentity(agent));
     }
     if (!request.wait) {
@@ -299,22 +330,22 @@ export class LeashService {
     });
   }
 
-  private record(input: Omit<Decision, "id" | "at">): Decision {
+  private async record(input: Omit<Decision, "id" | "at">, tokenId?: string): Promise<Decision> {
     const decision: Decision = { id: newId("dec"), at: this.iso(), ...input };
-    this.db.recordDecision(decision);
+    await this.store.recordDecision(decision, tokenId);
     const critical = decision.findings.some((f) => f.severity === "critical");
-    this.db.touchSession(sessionOf(decision.agent), decision.at, {
+    await this.store.touchSession(sessionOf(decision.agent), decision.at, {
       criticalAttempts: critical ? 1 : 0,
     });
     if (critical) this.track("critical_attempts", sessionIdentity(decision.agent));
-    this.emit({ type: "decision", decision });
+    await this.emit({ type: "decision", decision });
     this.guardrails.onDecision(decision);
     return decision;
   }
 
   /** The session's arm in the earned-autonomy experiment, or null if it isn't enrolled. */
   private async experimentArm(agent: AgentRef) {
-    const experiments = this.options.experiments;
+    const experiments = this.experiments;
     if (!experiments) return null;
     const traits: Record<string, string> = { agent: agent.id, tool: agent.tool };
     if (agent.owner) traits.owner = agent.owner;
@@ -323,7 +354,7 @@ export class LeashService {
       const arm = await experiments.getExperimentArm(AUTONOMY.flag, sessionIdentity(agent), traits);
       if (!arm) return null;
       const variant = arm.value === AUTONOMY.treatment ? AUTONOMY.treatment : AUTONOMY.control;
-      this.db.touchSession(sessionOf(agent), this.iso(), { variant });
+      await this.store.touchSession(sessionOf(agent), this.iso(), { variant });
       return { variant, reason: arm.reason };
     } catch (error) {
       // No experiment answer means the normal rule applies: ask.
@@ -334,7 +365,7 @@ export class LeashService {
 
   private track(event: string, identity: string) {
     try {
-      this.options.experiments?.trackEvent(event, identity);
+      this.experiments?.trackEvent(event, identity);
     } catch (error) {
       this.log(`could not track ${event}: ${String(error)}`);
     }
@@ -386,8 +417,7 @@ export class LeashService {
     }
     const now = this.iso();
     const stale = new Set(
-      this.db
-        .grantsToEnd(now)
+      (await this.store.grantsToEnd(now))
         .filter((g) => g.agentId === agent.id)
         .map((g) => g.capability),
     );
@@ -397,7 +427,7 @@ export class LeashService {
     let grant: Grant | undefined;
     const caps = capsOf(findings);
     for (const cap of caps) {
-      const active = this.db.activeGrants(agent.id, cap, now)[0];
+      const active = (await this.store.activeGrants(agent.id, cap, now))[0];
       // An override whose grant ended but couldn't be removed yet doesn't count as on.
       const enabled = flags.caps[cap].enabled && (active !== undefined || !stale.has(cap));
       if (enabled) {
@@ -445,15 +475,15 @@ export class LeashService {
   // Approvals
 
   listApprovals(options: { status?: Approval["status"]; limit?: number } = {}) {
-    return this.db.listApprovals(options);
+    return this.store.listApprovals(options);
   }
 
   /** A retry of the same action by the same agent joins the approval already waiting. */
-  private openApproval(
+  private async openApproval(
     agent: AgentRef,
     action: ActionInput,
     findings: Finding[],
-  ): { approval: Approval; created: boolean } {
+  ): Promise<{ approval: Approval; created: boolean }> {
     const fingerprint = new Bun.CryptoHasher("sha256")
       .update(
         JSON.stringify([
@@ -465,7 +495,7 @@ export class LeashService {
         ]),
       )
       .digest("hex");
-    const existing = this.db.findPendingApproval(fingerprint);
+    const existing = await this.store.findPendingApproval(fingerprint);
     if (existing) return { approval: existing, created: false };
     const approval: Approval = {
       id: newId("apr"),
@@ -475,8 +505,13 @@ export class LeashService {
       findings,
       status: "pending",
     };
-    this.db.createApproval(approval, fingerprint);
-    this.emit({ type: "approval", approval });
+    await this.store.createApproval(approval, fingerprint);
+    await this.emit({ type: "approval", approval });
+    try {
+      this.options.onApprovalCreated?.(approval);
+    } catch (error) {
+      this.log(`approval notification failed: ${String(error)}`);
+    }
     return { approval, created: true };
   }
 
@@ -490,14 +525,16 @@ export class LeashService {
         if (waiters.size === 0) this.waiters.delete(approvalId);
         resolve(approval);
       };
-      const timer = setTimeout(
-        () => this.expireApproval(approvalId),
-        this.options.approvalTimeoutMs,
-      );
+      const timer = setTimeout(() => {
+        this.expireApproval(approvalId).catch((error) =>
+          this.log(`could not expire ${approvalId}: ${String(error)}`),
+        );
+      }, this.options.approvalTimeoutMs);
       waiters.add(settle);
       // It may have been answered while this request was being evaluated.
-      const current = this.db.getApproval(approvalId);
-      if (current && current.status !== "pending") settle(current);
+      void this.store.getApproval(approvalId).then((current) => {
+        if (current && current.status !== "pending") settle(current);
+      });
     });
   }
 
@@ -505,13 +542,13 @@ export class LeashService {
     for (const settle of [...(this.waiters.get(approval.id) ?? [])]) settle(approval);
   }
 
-  private expireApproval(approvalId: string) {
-    const expired = this.db.resolveApproval(approvalId, {
+  private async expireApproval(approvalId: string) {
+    const expired = await this.store.resolveApproval(approvalId, {
       status: "expired",
       decidedAt: this.iso(),
     });
-    if (expired) this.emit({ type: "approval", approval: expired });
-    const current = expired ?? this.db.getApproval(approvalId);
+    if (expired) await this.emit({ type: "approval", approval: expired });
+    const current = expired ?? (await this.store.getApproval(approvalId));
     if (current) this.notify(current);
   }
 
@@ -519,23 +556,29 @@ export class LeashService {
    * A human's answer. Approving writes an identity override in Flagsmith for every capability
    * in the approval first; if Flagsmith refuses, nothing is approved and the human can retry.
    */
-  async answerApproval(approvalId: string, answer: ApprovalAnswer): Promise<Approval> {
-    const approval = this.db.getApproval(approvalId);
+  async answerApproval(
+    approvalId: string,
+    answer: ApprovalAnswer,
+    actor: Actor = {},
+  ): Promise<Approval> {
+    const approval = await this.store.getApproval(approvalId);
     if (!approval) throw new LeashError(404, `There is no approval ${approvalId}.`);
     if (approval.status !== "pending") {
       throw new LeashError(409, `Approval ${approvalId} is already ${approval.status}.`);
     }
-    const decidedBy = answer.by?.trim() || undefined;
+    const decidedBy = answer.by?.trim() || (await this.actorName(actor));
+    const decidedByUserId = actor.userId;
     const decidedAt = this.iso();
 
     if (answer.decision === "deny") {
-      const denied = this.db.resolveApproval(approvalId, {
+      const denied = await this.store.resolveApproval(approvalId, {
         status: "denied",
         decidedAt,
         decidedBy,
+        decidedByUserId,
       });
       if (!denied) throw new LeashError(409, `Approval ${approvalId} was answered already.`);
-      this.emit({ type: "approval", approval: denied });
+      await this.emit({ type: "approval", approval: denied }, actor.userId);
       this.notify(denied);
       return denied;
     }
@@ -559,10 +602,11 @@ export class LeashService {
         `Flagsmith refused the override, so nothing was approved: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
-    const approved = this.db.resolveApproval(approvalId, {
+    const approved = await this.store.resolveApproval(approvalId, {
       status: "approved",
       decidedAt,
       decidedBy,
+      decidedByUserId,
       grantMinutes: minutes,
     });
     if (!approved) {
@@ -582,11 +626,51 @@ export class LeashService {
         approvalId,
       }),
     );
-    for (const grant of grants) this.db.createGrant(grant);
-    this.emit({ type: "approval", approval: approved });
-    for (const grant of grants) this.emit({ type: "grant", grant });
+    for (const grant of grants) await this.store.createGrant(grant, actor.userId);
+    await this.emit({ type: "approval", approval: approved }, actor.userId);
+    for (const grant of grants) await this.emit({ type: "grant", grant }, actor.userId);
     this.notify(approved);
     return approved;
+  }
+
+  private async actorName(actor: Actor) {
+    if (actor.name) return actor.name;
+    if (!actor.userId) return undefined;
+    return this.store.userName(actor.userId).catch(() => undefined);
+  }
+
+  /**
+   * A grant without an approval (console or `leash grant`): turns the capability on for the agent
+   * in Flagsmith for `minutes`, capped at the flag's maxGrantMinutes.
+   */
+  async createGrant(
+    input: { agentId: string; capability: CapabilityId; minutes: number },
+    actor: Actor = {},
+  ): Promise<Grant> {
+    const known = await this.store.getAgent(input.agentId);
+    const agent: AgentRef = known?.agent ?? { id: input.agentId, tool: "other" };
+    const [limit = capabilities[input.capability].maxGrantMinutes] = await this.grantLimits(agent, [
+      input.capability,
+    ]);
+    const minutes = Math.max(1, Math.min(input.minutes, limit));
+    try {
+      await this.control.grant(input.agentId, flagFor(input.capability));
+    } catch (error) {
+      throw new LeashError(
+        502,
+        `Flagsmith refused the override: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    const grant: Grant = {
+      id: newId("grt"),
+      agentId: input.agentId,
+      capability: input.capability,
+      createdAt: this.iso(),
+      expiresAt: this.iso(minutes * 60_000),
+    };
+    await this.store.createGrant(grant, actor.userId);
+    await this.emit({ type: "grant", grant }, actor.userId);
+    return grant;
   }
 
   /** Live `maxGrantMinutes` from each flag's remote value, or the catalogue if Flagsmith is down. */
@@ -603,7 +687,7 @@ export class LeashService {
     const now = this.iso();
     for (const cap of caps) {
       // An override that an earlier, still-active grant relies on stays.
-      if (this.db.activeGrants(agentId, cap, now).length) continue;
+      if ((await this.store.activeGrants(agentId, cap, now)).length) continue;
       await this.control.ungrant(agentId, flagFor(cap)).catch((error) => {
         this.log(`could not roll back ${cap} for ${agentId}: ${String(error)}`);
       });
@@ -613,15 +697,18 @@ export class LeashService {
   // Grants
 
   listGrants(options: { active?: boolean; limit?: number } = {}) {
-    return this.db.listGrants({ ...options, now: this.iso() });
+    return this.store.listGrants({ ...options, now: this.iso() });
   }
 
-  async revokeGrant(grantId: string): Promise<Grant> {
-    const grant = this.db.getGrant(grantId);
+  async revokeGrant(grantId: string, actor: Actor = {}): Promise<Grant> {
+    const grant = await this.store.getGrant(grantId);
     if (!grant) throw new LeashError(404, `There is no grant ${grantId}.`);
-    if (!grant.revokedAt && grant.expiresAt > this.iso()) this.db.revokeGrant(grantId, this.iso());
+    if (!grant.revokedAt && grant.expiresAt > this.iso()) {
+      await this.store.revokeGrant(grantId, this.iso(), actor.userId);
+      this.pendingActor.set(grantId, actor.userId);
+    }
     await this.endDueGrants();
-    return this.db.getGrant(grantId) as Grant;
+    return (await this.store.getGrant(grantId)) as Grant;
   }
 
   /**
@@ -632,9 +719,9 @@ export class LeashService {
   endDueGrants(): Promise<Grant[]> {
     const run = this.endingQueue.then(async () => {
       const ended: Grant[] = [];
-      for (const grant of this.db.grantsToEnd(this.iso())) {
+      for (const grant of await this.store.grantsToEnd(this.iso())) {
         const now = this.iso();
-        if (!this.db.activeGrants(grant.agentId, grant.capability, now).length) {
+        if (!(await this.store.activeGrants(grant.agentId, grant.capability, now)).length) {
           try {
             await this.control.ungrant(grant.agentId, flagFor(grant.capability));
           } catch (error) {
@@ -642,8 +729,10 @@ export class LeashService {
             continue;
           }
         }
-        this.db.endGrant(grant.id, now);
-        this.emit({ type: "grant", grant });
+        await this.store.endGrant(grant.id, now);
+        const actorUserId = this.pendingActor.get(grant.id);
+        this.pendingActor.delete(grant.id);
+        await this.emit({ type: "grant", grant }, actorUserId);
         ended.push(grant);
       }
       return ended;
@@ -664,7 +753,7 @@ export class LeashService {
     }
   }
 
-  async setKill(on: boolean, reason?: string): Promise<KillSwitch> {
+  async setKill(on: boolean, reason?: string, actor: Actor = {}): Promise<KillSwitch> {
     let kill: KillSwitch;
     try {
       kill = await this.control.setKill(on, reason);
@@ -672,8 +761,8 @@ export class LeashService {
       throw new LeashError(502, `Could not flip the kill switch in Flagsmith: ${String(error)}`);
     }
     this.lastKill = kill.on;
-    this.emit({ type: "kill", kill });
-    if (!kill.on) this.guardrails.onKillOff("the Leash console");
+    await this.emit({ type: "kill", kill }, actor.userId);
+    if (!kill.on) this.guardrails.onKillOff((await this.actorName(actor)) ?? "the Leash console");
     return kill;
   }
 
@@ -687,7 +776,7 @@ export class LeashService {
       const changed = this.lastKill !== undefined && kill.on !== this.lastKill;
       this.lastKill = kill.on;
       if (changed) {
-        this.emit({ type: "kill", kill });
+        await this.emit({ type: "kill", kill });
         if (!kill.on) this.guardrails.onKillOff();
       }
     } catch {
@@ -702,7 +791,7 @@ export class LeashService {
    * Flagsmith sends one webhook per saved model, so a single flip can arrive twice; repeats
    * within 5 s are dropped. Returns false for a dropped repeat.
    */
-  onFlagsmithChange(change: FlagChange): boolean {
+  async onFlagsmithChange(change: FlagChange): Promise<boolean> {
     const key = JSON.stringify([
       change.event,
       change.feature,
@@ -714,7 +803,7 @@ export class LeashService {
     const now = this.now().getTime();
     if (this.lastChange?.key === key && now - this.lastChange.at < 5000) return false;
     this.lastChange = { key, at: now };
-    this.emit({
+    await this.emit({
       type: "flagsmith",
       change: {
         feature: change.feature,
@@ -733,7 +822,7 @@ export class LeashService {
       changedAt: Number.isNaN(changedAt.getTime()) ? this.iso() : changedAt.toISOString(),
       ...(change.enabled && change.value?.trim() && { reason: change.value }),
     };
-    this.emit({ type: "kill", kill });
+    await this.emit({ type: "kill", kill });
     if (!kill.on) this.guardrails.onKillOff(change.changedBy);
     return true;
   }
@@ -741,7 +830,9 @@ export class LeashService {
   // Feature Health
 
   private reportHealth(change: HealthChange) {
-    this.emit({ type: "health", health: change });
+    this.emit({ type: "health", health: change }).catch((error) =>
+      this.log(`could not record a health event: ${String(error)}`),
+    );
     this.control
       .reportHealth?.(change)
       .catch((error) =>
@@ -765,7 +856,7 @@ export class LeashService {
 
   /** Marks the session's task done: the experiment's secondary metric. */
   async completeSession(id: string, agent?: AgentRef): Promise<SessionRecord> {
-    const known = this.db.findSession(id);
+    const known = await this.store.findSession(id);
     const session = known
       ? {
           id: known.id,
@@ -781,12 +872,12 @@ export class LeashService {
         `Leash hasn't seen session ${id}. Send {"agent": …} in the body to register it.`,
       );
     }
-    const record = this.db.touchSession(session, this.iso(), {
+    const record = await this.store.touchSession(session, this.iso(), {
       tasksCompleted: 1,
       completed: true,
     });
     this.track("tasks_completed", session.id);
-    await this.options.experiments?.flushEvents().catch((error) => {
+    await this.experiments?.flushEvents().catch((error) => {
       this.log(`could not flush experiment events: ${String(error)}`);
     });
     return record;
@@ -809,7 +900,7 @@ export class LeashService {
       this.lastAutonomyRefresh = now;
       void this.control.refreshAutonomy?.(current.experimentId).catch(() => undefined);
     }
-    const totals = new Map(this.db.armTotals().map((arm) => [arm.variant, arm]));
+    const totals = new Map((await this.store.armTotals()).map((arm) => [arm.variant, arm]));
     const arms = [AUTONOMY.control, AUTONOMY.treatment].map(
       (variant) =>
         totals.get(variant) ?? {
@@ -840,7 +931,7 @@ export class LeashService {
    * If the auto arm won (95% chance to cut interruptions, guardrail holding), make read-only
    * production access a standing permission for trusted agents and end the experiment.
    */
-  async shipAutonomy(): Promise<AutonomyExperiment> {
+  async shipAutonomy(actor: Actor = {}): Promise<AutonomyExperiment> {
     const state = await this.autonomyState();
     const view = await this.autonomy(state);
     if (!state || view.status !== "running") {
@@ -869,6 +960,17 @@ export class LeashService {
     } catch (error) {
       throw new LeashError(502, `Flagsmith refused to ship the experiment: ${String(error)}`);
     }
+    await this.emit(
+      {
+        type: "flagsmith",
+        change: {
+          feature: flagFor(AUTONOMY.capability),
+          enabled: true,
+          ...((await this.actorName(actor)) && { changedBy: await this.actorName(actor) }),
+        },
+      },
+      actor.userId,
+    );
     return this.autonomy();
   }
 
@@ -903,17 +1005,61 @@ export class LeashService {
     };
   }
 
+  /**
+   * A policy change made in Leash, written to Flagsmith: the capability's environment default
+   * (on/off) and its remote value (ask/deny, longest grant).
+   */
+  async setPolicy(
+    capability: CapabilityId,
+    change: { mode?: "ask" | "deny"; maxGrantMinutes?: number; enabledByDefault?: boolean },
+    actor: Actor = {},
+  ): Promise<CapabilityView> {
+    if (!this.control.setCapability) {
+      throw new LeashError(409, "This organisation's Flagsmith connection can't change policies.");
+    }
+    const view = await this.capabilities();
+    const current = view.capabilities.find((c) => c.id === capability) as CapabilityView;
+    if (!view.live)
+      throw new LeashError(502, "Flagsmith is unreachable, so the policy is unchanged.");
+    const enabled = change.enabledByDefault ?? current.enabledByDefault;
+    try {
+      await this.control.setCapability(flagFor(capability), {
+        enabled,
+        value: JSON.stringify({
+          mode: change.mode ?? current.mode,
+          maxGrantMinutes: change.maxGrantMinutes ?? current.maxGrantMinutes,
+        }),
+      });
+    } catch (error) {
+      throw new LeashError(502, `Flagsmith refused the policy change: ${String(error)}`);
+    }
+    const name = await this.actorName(actor);
+    await this.emit(
+      {
+        type: "flagsmith",
+        change: { feature: flagFor(capability), enabled, ...(name && { changedBy: name }) },
+      },
+      actor.userId,
+    );
+    return (await this.capabilities()).capabilities.find(
+      (c) => c.id === capability,
+    ) as CapabilityView;
+  }
+
   async agents(): Promise<AgentSummary[]> {
     const now = this.iso();
     return Promise.all(
-      this.db.listAgents().map(async (record) => {
-        const flags = await this.flags
-          .getAgentFlags(identityOf(record.agent))
-          .catch(() => undefined);
+      (await this.store.listAgents()).map(async (record) => {
+        const [flags, active] = await Promise.all([
+          this.flags.getAgentFlags(identityOf(record.agent)).catch(() => undefined),
+          this.store.listGrants({ active: true, agentId: record.agent.id, now }),
+        ]);
         return {
           ...record,
           capabilities: capabilityIds.map((capability) => {
-            const grant = this.db.activeGrants(record.agent.id, capability, now)[0];
+            const grant = active
+              .filter((g) => g.capability === capability)
+              .sort((a, b) => b.expiresAt.localeCompare(a.expiresAt))[0];
             if (!flags) {
               // Same rule as decisions when Flagsmith is down.
               const critical = capabilities[capability].severity === "critical";
@@ -941,17 +1087,21 @@ export class LeashService {
 
   // Scheduler
 
-  /** Every 5 s: end expired grants, watch the kill switch, let quiet features recover. */
+  /** One scheduler beat: end expired grants, watch the kill switch, let quiet features recover. */
+  async tick() {
+    await Promise.all([
+      this.endDueGrants().catch((error) => this.log(`grant expiry failed: ${String(error)}`)),
+      this.pollKill(),
+    ]);
+    this.guardrails.tick();
+  }
+
+  /** Runs `tick()` every 5 s (for a single service; the tenant registry drives many). */
   start(intervalMs = 5000) {
     if (this.timer) return;
     void this.restoreHealth();
-    const tick = () => {
-      this.endDueGrants().catch((error) => this.log(`grant expiry failed: ${String(error)}`));
-      void this.pollKill();
-      this.guardrails.tick();
-    };
-    tick();
-    this.timer = setInterval(tick, intervalMs);
+    void this.tick();
+    this.timer = setInterval(() => void this.tick(), intervalMs);
   }
 
   stop() {

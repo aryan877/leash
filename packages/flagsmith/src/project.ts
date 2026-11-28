@@ -3,7 +3,7 @@ import { type FlagsmithAdmin, type Schemas, unwrap } from "./admin";
 import { capabilityValue } from "./flags";
 
 export const TRUSTED_SEGMENT = "trusted-agents";
-/** Capabilities the trusted segment turns on without asking. */
+/** What shipping the earned-autonomy experiment gives the trusted segment. */
 export const trustedCapabilities: CapabilityId[] = ["prod_db_read"];
 
 export interface ProvisionReport {
@@ -149,7 +149,16 @@ export async function ensureSegmentOverride(
  * capability, the kill switch, and the `trusted-agents` segment with its standing permissions.
  * Safe to run again: anything that exists is left as it is.
  */
-export async function ensureLeashProject(admin: FlagsmithAdmin): Promise<ProvisionReport> {
+export async function ensureLeashProject(
+  admin: FlagsmithAdmin,
+  options: {
+    /**
+     * Standing permissions for the trusted segment. None by default: shipping the earned-autonomy
+     * experiment is what turns `cap_prod_db_read` on for trusted agents.
+     */
+    trustedCapabilities?: CapabilityId[];
+  } = {},
+): Promise<ProvisionReport> {
   const report: ProvisionReport = { created: [], existing: [] };
   const featureIds = new Map<CapabilityId, number>();
   for (const id of capabilityIds) {
@@ -178,7 +187,7 @@ export async function ensureLeashProject(admin: FlagsmithAdmin): Promise<Provisi
     report,
   );
   const segmentId = await ensureSegment(admin, report);
-  for (const id of trustedCapabilities) {
+  for (const id of options.trustedCapabilities ?? []) {
     const outcome = await ensureSegmentOverride(admin, {
       featureId: featureIds.get(id) as number,
       segmentId,

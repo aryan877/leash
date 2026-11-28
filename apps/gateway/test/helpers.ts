@@ -1,14 +1,15 @@
 import type {
   ActionInput,
   AgentRef,
+  Approval,
   ApprovalAnswer,
   DecideRequest,
   Finding,
   LeashEvent,
 } from "@leash/core";
-import { LeashDb } from "@leash/db";
 import { LeashService } from "../src/service";
 import { FakeExperiments, FakeFlagsmith } from "./fake-flagsmith";
+import { MemoryStore } from "./memory-store";
 
 export const agent: AgentRef = {
   id: "claude-code@aryans-mac",
@@ -55,19 +56,21 @@ export const shell = (command: string, wait = true): DecideRequest => ({
   wait,
 });
 
-export function setup(options: { timeoutMs?: number } = {}) {
+export function setup(options: { timeoutMs?: number; onApprovalCreated?: boolean } = {}) {
   const fake = new FakeFlagsmith();
   const experiments = new FakeExperiments();
-  const db = new LeashDb(":memory:");
+  const db = new MemoryStore();
   let clock = Date.parse("2026-11-28T10:00:00.000Z");
+  const announced: Approval[] = [];
   const service = new LeashService({
-    db,
+    store: db,
     flags: fake,
     control: fake,
     classify: testClassify,
     now: () => new Date(clock),
     approvalTimeoutMs: options.timeoutMs ?? 2000,
     experiments,
+    ...(options.onApprovalCreated && { onApprovalCreated: (a: Approval) => announced.push(a) }),
     log: () => {},
   });
   const events: LeashEvent[] = [];
@@ -82,6 +85,8 @@ export function setup(options: { timeoutMs?: number } = {}) {
       clock += ms;
     },
     nowIso: () => new Date(clock).toISOString(),
+    now: () => clock,
+    announced,
   };
 }
 

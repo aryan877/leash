@@ -1,0 +1,81 @@
+# Leash's own self-hosted Flagsmith (API + dashboard on :8030), with Experimentation and webhooks
+# to the gateway on the Mac working out of the box.
+#
+#   docker compose -f infra/flagsmith.compose.yml up -d      # first start migrates (~1 min)
+#   docker compose -f infra/flagsmith.compose.yml down       # keeps data; add -v to wipe it
+#
+# Tested with Flagsmith v2.294.0.
+
+name: leash-flagsmith
+
+x-flagsmith-env: &flagsmith-env
+  DATABASE_URL: postgresql://postgres:password@postgres:5432/flagsmith
+  USE_POSTGRES_FOR_ANALYTICS: 'true'
+  ENVIRONMENT: production
+  DJANGO_ALLOWED_HOSTS: '*'
+  FLAGSMITH_DOMAIN: localhost:8030
+  DJANGO_SECRET_KEY: ${FLAGSMITH_SECRET_KEY:-secret}
+  # Encrypts warehouse credentials; Experimentation stores SDK events in the Postgres below.
+  WAREHOUSE_CREDENTIALS_SECRET: ${FLAGSMITH_SECRET_KEY:-secret}
+  EXPERIMENTATION_ENABLED: 'true'
+  TASK_RUN_METHOD: TASK_PROCESSOR
+  PROMETHEUS_ENABLED: 'true'
+  # Webhooks (flag changes → the Leash gateway) are refused for private addresses unless allowed.
+  # host.docker.internal reaches the Mac's loopback, so the gateway can stay on 127.0.0.1.
+  SSRF_ALLOWED_HOSTS: host.docker.internal
+  # Apple Silicon + Docker Desktop: OpenSSL crashes with SIGILL probing CPU features.
+  OPENSSL_armcap: '0'
+
+volumes:
+  pgdata:
+
+services:
+  postgres:
+    image: postgres:15.5-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: flagsmith
+    ports:
+      - 127.0.0.1:5472:5432
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -d flagsmith -U postgres']
+      interval: 2s
+      timeout: 2s
+      retries: 20
+      start_period: 20s
+
+  migrate-db:
+    image: ${FLAGSMITH_IMAGE:-docker.flagsmith.com/flagsmith/flagsmith:latest}
+    command: [migrate]
+    environment:
+      <<: *flagsmith-env
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  flagsmith:
+    image: ${FLAGSMITH_IMAGE:-docker.flagsmith.com/flagsmith/flagsmith:latest}
+    restart: unless-stopped
+    command: [serve]
+    environment:
+      <<: *flagsmith-env
+    ports:
+      - 8030:8000
+    depends_on:
+      migrate-db:
+        condition: service_completed_successfully
+
+  flagsmith-task-processor:
+    image: ${FLAGSMITH_IMAGE:-docker.flagsmith.com/flagsmith/flagsmith:latest}
+    restart: unless-stopped
+    command: [run-task-processor]
+    environment:
+      <<: *flagsmith-env
+    depends_on:
+      migrate-db:
+        condition: service_completed_successfully
