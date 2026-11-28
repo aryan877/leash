@@ -4,6 +4,7 @@ import {
   type AgentSummary,
   type Approval,
   type ApprovalAnswer,
+  type CapabilityId,
   type Grant,
   KILL_SWITCH_FLAG,
   type KillSwitch,
@@ -23,7 +24,6 @@ import {
 import { toast } from "sonner";
 import {
   type CapabilityRow,
-  type ConsoleAction,
   type ConsoleEvent,
   createApi,
   type Health,
@@ -151,10 +151,13 @@ interface Leash extends Data {
   setKill: (on: boolean, reason?: string) => Promise<boolean>;
   reload: () => Promise<void>;
   notify: (toast: Toast) => void;
-  /** Gateway client for this organisation (through the BFF unless DIRECT). */
+  /** Gateway client for this organisation (through the console's BFF). */
   api: LeashApi;
-  /** Human actions the console recorded itself, newest first (legacy gateway). */
-  actions: ConsoleAction[];
+  /** Turn a capability on for one agent for a while (a person's grant). */
+  grantAccess: (agentId: string, capability: CapabilityId, minutes: number) => Promise<boolean>;
+  /** Replace one capability row after a policy change, without refetching the catalogue. */
+  patchCapability: (row: CapabilityRow) => void;
+  refreshCatalogue: () => void;
 }
 
 const LeashContext = createContext<Leash | null>(null);
@@ -179,13 +182,6 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
 export function LeashProvider({ org, children }: { org: string; children: ReactNode }) {
   const api = useMemo(() => createApi(org), [org]);
   const router = useRouter();
-  const [actions, setActions] = useState<ConsoleAction[]>([]);
-  const refreshActions = useCallback(() => {
-    api
-      .actions()
-      .then(setActions)
-      .catch(() => {});
-  }, [api]);
   const [data, dispatch] = useReducer(reducer, initial);
   const [ready, setReady] = useState(false);
   const [health, setHealth] = useState<Leash["health"]>(null);
@@ -243,8 +239,7 @@ export function LeashProvider({ org, children }: { org: string; children: ReactN
     );
     setLoadError(failed?.status === "rejected" ? message(failed.reason) : null);
     setReady(true);
-    refreshActions();
-  }, [api, refreshActions]);
+  }, [api]);
 
   const refreshAgents = useCallback(() => {
     clearTimeout(agentsTimer.current);
@@ -285,7 +280,14 @@ export function LeashProvider({ org, children }: { org: string; children: ReactN
     };
     void poll();
     const t = setInterval(poll, 5000);
-    const a = setInterval(refreshAgents, 15_000);
+    // Safety net: a pending request must never stay invisible, even if a stream drops an event.
+    const a = setInterval(() => {
+      refreshAgents();
+      api
+        .approvals()
+        .then((approvals) => dispatch({ type: "load", data: { approvals } }))
+        .catch(() => {});
+    }, 15_000);
     return () => {
       clearInterval(t);
       clearInterval(a);
@@ -296,7 +298,6 @@ export function LeashProvider({ org, children }: { org: string; children: ReactN
   useEffect(() => {
     let es: EventSource | null = null;
     let retry: ReturnType<typeof setTimeout> | undefined;
-    let opened = false;
     let stopped = false;
 
     const onMessage = (m: MessageEvent<string>) => {
@@ -344,10 +345,11 @@ export function LeashProvider({ org, children }: { org: string; children: ReactN
       if (stopped) return;
       setStream("connecting");
       es = new EventSource(api.eventsUrl);
+      // Re-read on every open, the first included: anything that happened between the initial
+      // fetch and this subscription (e.g. a request created a second ago) is in the snapshot.
       es.onopen = () => {
         setStream("live");
-        if (opened) void reload();
-        opened = true;
+        void reload();
       };
       es.onerror = () => {
         if (!es || es.readyState === EventSource.CLOSED) {
@@ -385,14 +387,13 @@ export function LeashProvider({ org, children }: { org: string; children: ReactN
             : { tone: "default", title: "Denied", description: `${who} was told no.` },
         );
         refreshAgents();
-        refreshActions();
         return true;
       } catch (err) {
         notify({ tone: "error", title: "Couldn't answer the request", description: message(err) });
         return false;
       }
     },
-    [api, notify, refreshAgents, refreshActions],
+    [api, notify, refreshAgents],
   );
 
   const revoke = useCallback<Leash["revoke"]>(
@@ -405,14 +406,13 @@ export function LeashProvider({ org, children }: { org: string; children: ReactN
           description: `${grant.capability} is off again for ${grant.agentId}.`,
         });
         refreshAgents();
-        refreshActions();
         return true;
       } catch (err) {
         notify({ tone: "error", title: "Couldn't revoke the grant", description: message(err) });
         return false;
       }
     },
-    [api, notify, refreshAgents, refreshActions],
+    [api, notify, refreshAgents],
   );
 
   const setKill = useCallback<Leash["setKill"]>(
@@ -420,7 +420,6 @@ export function LeashProvider({ org, children }: { org: string; children: ReactN
       try {
         dispatch({ type: "kill", kill: await api.setKill(on, reason) });
         refreshAgents();
-        refreshActions();
         return true;
       } catch (err) {
         notify({
@@ -431,8 +430,31 @@ export function LeashProvider({ org, children }: { org: string; children: ReactN
         return false;
       }
     },
-    [api, notify, refreshAgents, refreshActions],
+    [api, notify, refreshAgents],
   );
+
+  const grantAccess = useCallback<Leash["grantAccess"]>(
+    async (agentId, capability, minutes) => {
+      try {
+        dispatch({ type: "grant", grant: await api.grant(agentId, capability, minutes) });
+        notify({
+          tone: "success",
+          title: `Granted for ${minutes} min`,
+          description: `${capability} is on for ${agentId} in Flagsmith until it expires.`,
+        });
+        refreshAgents();
+        return true;
+      } catch (err) {
+        notify({ tone: "error", title: "Couldn't grant access", description: message(err) });
+        return false;
+      }
+    },
+    [api, notify, refreshAgents],
+  );
+
+  const patchCapability = useCallback((row: CapabilityRow) => {
+    setCatalogue((rows) => rows.map((r) => (r.id === row.id ? { ...r, ...row } : r)));
+  }, []);
 
   const pending = useMemo(
     () => data.approvals.filter((a) => a.status === "pending"),
@@ -462,7 +484,9 @@ export function LeashProvider({ org, children }: { org: string; children: ReactN
     reload,
     notify,
     api,
-    actions,
+    grantAccess,
+    patchCapability,
+    refreshCatalogue,
   };
 
   return <LeashContext.Provider value={value}>{children}</LeashContext.Provider>;

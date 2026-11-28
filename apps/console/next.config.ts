@@ -11,7 +11,6 @@ for (const dir of [process.cwd(), root]) {
 }
 
 const env = process.env;
-const direct = env.NEXT_PUBLIC_LEASH_DIRECT === "1";
 
 const nextConfig: NextConfig = {
   transpilePackages: ["@leash/ui", "@leash/core", "@leash/auth", "@leash/database", "@leash/email"],
@@ -20,11 +19,6 @@ const nextConfig: NextConfig = {
   devIndicators: false,
   agentRules: false,
   env: {
-    NEXT_PUBLIC_LEASH_DIRECT: direct ? "1" : "",
-    NEXT_PUBLIC_LEASH_GATEWAY_URL:
-      env.NEXT_PUBLIC_LEASH_GATEWAY_URL ?? env.LEASH_GATEWAY_URL ?? "http://127.0.0.1:8788",
-    // The shared v1 token reaches the browser only in the explicit DIRECT fallback.
-    NEXT_PUBLIC_LEASH_TOKEN: direct ? (env.NEXT_PUBLIC_LEASH_TOKEN ?? env.LEASH_TOKEN ?? "") : "",
     NEXT_PUBLIC_LEASH_APPROVAL_TIMEOUT_SECONDS:
       env.NEXT_PUBLIC_LEASH_APPROVAL_TIMEOUT_SECONDS ?? env.LEASH_APPROVAL_TIMEOUT_SECONDS ?? "120",
   },

@@ -19,13 +19,14 @@ import {
   TableRow,
   useNow,
 } from "@leash/ui";
-import { Bot, Clock, X } from "lucide-react";
+import { Bot, Clock, KeyRound, X } from "lucide-react";
 import { useState } from "react";
 import { agentName, grantState, toolLabels } from "@/lib/format";
 import { usePlatform } from "@/lib/platform";
 import { useLeash } from "@/lib/store";
 import { AgentLabel, ToolIcon } from "./agent";
 import { CapabilityChip, SeverityBadge } from "./capability";
+import { GrantDialog, type GrantTarget } from "./grant-dialog";
 import { Page, PageHeader, SectionTitle } from "./page";
 
 const ACTIVE_MS = 15 * 60_000;
@@ -77,10 +78,13 @@ function MatrixCell({
   state,
   grant,
   expiresAt,
+  onGrant,
 }: {
   state: CellState;
   grant?: Grant;
   expiresAt?: string;
+  /** Set when the viewer may grant: the cell becomes a button. */
+  onGrant?: () => void;
 }) {
   if (state === "granted") {
     return (
@@ -92,6 +96,21 @@ function MatrixCell({
     );
   }
   const s = cellStyle[state];
+  if (onGrant && state !== "allowed") {
+    return (
+      <button
+        type="button"
+        onClick={onGrant}
+        className="focus-ring group/cell -mx-1.5 inline-flex h-7 items-center gap-2 rounded-md px-1.5 text-13 text-gray-900 transition-colors hover:bg-gray-alpha-200 hover:text-gray-1000"
+      >
+        <StatusDot tone={s.tone} />
+        {s.label}
+        <span className="text-12 text-gray-800 opacity-0 transition-opacity group-hover/cell:opacity-100 group-focus-visible/cell:opacity-100">
+          Grant…
+        </span>
+      </button>
+    );
+  }
   return (
     <span className="inline-flex items-center gap-2 text-13 text-gray-900">
       <StatusDot tone={s.tone} />
@@ -160,13 +179,32 @@ export function AgentsPage() {
     .sort((a, b) => a.expiresAt.localeCompare(b.expiresAt));
   const grantFor = (agentId: string, cap: string) =>
     active.find((g) => g.agentId === agentId && g.capability === cap);
+  const { can, whyNot } = usePlatform();
+  const mayGrant = can("grant");
+  const [granting, setGranting] = useState<GrantTarget | null>(null);
 
   return (
     <Page>
       <PageHeader
         title="Agents"
         description="Every agent Leash has seen, and what each one may do right now. Each agent is a Flagsmith identity; a grant is an identity override that Leash removes when it expires."
+        actions={
+          <span
+            title={mayGrant ? undefined : (whyNot("grant") ?? undefined)}
+            className="inline-flex"
+          >
+            <Button
+              variant="secondary"
+              disabled={!mayGrant || agents.length === 0}
+              onClick={() => setGranting({})}
+            >
+              <KeyRound aria-hidden />
+              Grant access
+            </Button>
+          </span>
+        }
       />
+      <GrantDialog target={granting} onClose={() => setGranting(null)} />
 
       <Card className="overflow-hidden">
         {!ready ? (
@@ -314,6 +352,11 @@ export function AgentsPage() {
                               state={s.state}
                               expiresAt={s.grantExpiresAt}
                               grant={grantFor(a.agent.id, cap)}
+                              onGrant={
+                                mayGrant && !kill?.on
+                                  ? () => setGranting({ agentId: a.agent.id, capability: cap })
+                                  : undefined
+                              }
                             />
                           ) : (
                             <span className="text-gray-700">–</span>

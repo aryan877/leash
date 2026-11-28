@@ -172,7 +172,8 @@ export function InstallSnippets({ token }: { token?: string }) {
       />
       <p className="text-12 text-gray-800">
         {current.note} The same token works for every agent on the machine; agents show up as{" "}
-        <code className="text-gray-900">tool@host</code> in Live.
+        <code className="text-gray-900">tool@host</code> in Live. Tokens can ask but never approve:
+        approvals need a person.
       </p>
     </div>
   );

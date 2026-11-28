@@ -3,7 +3,6 @@
 import { Button, cn } from "@leash/ui";
 import { RotateCcw, Unplug } from "lucide-react";
 import type { ReactNode } from "react";
-import { GATEWAY_URL } from "@/lib/config";
 import { useLeash } from "@/lib/store";
 
 export function Page({ children, className }: { children: ReactNode; className?: string }) {
@@ -67,8 +66,7 @@ function GatewayNotice() {
     <div className="mb-6 flex flex-wrap items-center gap-3 rounded-lg bg-background-100 px-4 py-3 shadow-[0_0_0_1px_var(--ds-gray-alpha-400)]">
       <Unplug className="size-4 shrink-0 text-amber-900" aria-hidden />
       <p className="min-w-0 flex-1 text-13 text-gray-900">
-        <span className="font-medium text-gray-1000">Can't reach the Leash gateway</span> at{" "}
-        <code className="text-12 text-gray-1000">{GATEWAY_URL}</code>.{" "}
+        <span className="font-medium text-gray-1000">Can't reach the Leash gateway.</span>{" "}
         {loadError && health?.gateway !== false ? loadError : "Retrying every few seconds."}
       </p>
       <Button size="xs" variant="secondary" onClick={() => void reload()}>

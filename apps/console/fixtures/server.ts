@@ -826,8 +826,13 @@ const json = (body: unknown, status = 200) =>
     headers: { ...cors, "Content-Type": "application/json" },
   });
 
-const authorized = (req: Request) =>
-  !TOKEN || req.headers.get("authorization") === `Bearer ${TOKEN}`;
+/** The console's BFF sends LEASH_INTERNAL_TOKEN (+ x-leash-*), hooks send LEASH_TOKEN. */
+const authorized = (req: Request) => {
+  const header = req.headers.get("authorization");
+  const internal = process.env.LEASH_INTERNAL_TOKEN;
+  if (internal && header === `Bearer ${internal}`) return true;
+  return !TOKEN || header === `Bearer ${TOKEN}`;
+};
 
 async function body(req: Request): Promise<unknown> {
   const text = await req.text();
@@ -936,13 +941,115 @@ function experiment(): AutonomyExperiment {
   };
 }
 
+/** Capability policies as Flagsmith would hold them (POST /v1/policies changes them). */
+const policies = Object.fromEntries(
+  capabilityIds.map((id) => [
+    id,
+    {
+      mode: capabilities[id].defaultMode,
+      maxGrantMinutes: capabilities[id].maxGrantMinutes,
+      enabledByDefault: false,
+    },
+  ]),
+) as Record<
+  CapabilityId,
+  { mode: "ask" | "deny"; maxGrantMinutes: number; enabledByDefault: boolean }
+>;
+
+const capabilityView = (id: CapabilityId) => ({
+  ...capabilities[id],
+  ...policies[id],
+  flagsmithUrl: `${FLAGSMITH_URL}?feature=${capabilityIds.indexOf(id) + 11}`,
+});
+
+function flagsmithStatus() {
+  const labels = [
+    ["organisation", "Flagsmith organisation for this team"],
+    ["project", "Project “Leash”"],
+    ["environment", "Environment “Agents”"],
+    ["flags", "Capability flags cap_*"],
+    ["kill", "Kill switch leash_kill_switch"],
+    ["segment", "Segment trusted-agents"],
+    ["experiment", "Earned-autonomy experiment"],
+    ["health", "Feature Health provider"],
+    ["webhook", "Signed webhook to Leash"],
+  ] as const;
+  return {
+    connected: true,
+    status: "connected" as const,
+    apiUrl: "http://localhost:8030",
+    projectId: 1,
+    environmentKey: "fixture-env",
+    dashboardUrl: FLAGSMITH_URL,
+    checklist: labels.map(([id, label]) => ({ id, label, status: "done" as const })),
+  };
+}
+
 async function route(req: Request): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname;
   const method = req.method;
   if (method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
 
-  if (method === "GET" && path === "/health") return json({ ok: true, flagsmith: true });
+  if (method === "GET" && path === "/health") {
+    return json({ ok: true, flagsmith: true, multiTenant: true });
+  }
+
+  if (method === "GET" && path === "/v1/org/flagsmith") return json(flagsmithStatus());
+
+  if (method === "POST" && path === "/v1/org/flagsmith/connect") {
+    if (!authorized(req)) return json({ error: "unauthorized" }, 401);
+    const enc = new TextEncoder();
+    const steps = flagsmithStatus().checklist;
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        for (const step of steps) {
+          await Bun.sleep(220);
+          controller.enqueue(enc.encode(`event: step\ndata: ${JSON.stringify(step)}\n\n`));
+        }
+        controller.enqueue(
+          enc.encode(`event: done\ndata: ${JSON.stringify(flagsmithStatus())}\n\n`),
+        );
+        controller.close();
+      },
+    });
+    return new Response(stream, { headers: { ...cors, "Content-Type": "text/event-stream" } });
+  }
+
+  const policyMatch = path.match(/^\/v1\/policies\/([^/]+)$/);
+  if (method === "POST" && policyMatch?.[1]) {
+    if (!authorized(req)) return json({ error: "unauthorized" }, 401);
+    const id = policyMatch[1] as CapabilityId;
+    if (!capabilityIds.includes(id)) return json({ error: "Unknown capability." }, 404);
+    const change = (await body(req)) as Partial<(typeof policies)[CapabilityId]>;
+    policies[id] = { ...policies[id], ...change };
+    flagsmithChange({
+      feature: capabilities[id].flag,
+      enabled: policies[id].enabledByDefault,
+      changedBy: "console",
+    });
+    return json(capabilityView(id));
+  }
+
+  if (method === "POST" && path === "/v1/grants") {
+    if (!authorized(req)) return json({ error: "unauthorized" }, 401);
+    const { agentId, capability, minutes } = (await body(req)) as {
+      agentId: string;
+      capability: CapabilityId;
+      minutes: number;
+    };
+    const now = Date.now();
+    const g: Grant = {
+      id: nextId("grt"),
+      agentId,
+      capability,
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + minutes * MIN).toISOString(),
+    };
+    grants.set(g.id, g);
+    emit({ type: "grant", id: nextId("evt"), at: g.createdAt, grant: g });
+    return json(g);
+  }
 
   if (method === "GET" && path === "/v1/events") {
     if (req.headers.get("accept")?.includes("text/event-stream")) return sse(req);
@@ -990,12 +1097,7 @@ async function route(req: Request): Promise<Response> {
 
   if (method === "GET" && path === "/v1/capabilities") {
     return json({
-      capabilities: capabilityIds.map((id, i) => ({
-        ...capabilities[id],
-        enabledByDefault: false,
-        mode: capabilities[id].defaultMode,
-        flagsmithUrl: `${FLAGSMITH_URL}?feature=${i + 11}`,
-      })),
+      capabilities: capabilityIds.map(capabilityView),
       flagsmithUrl: FLAGSMITH_URL,
       live: true,
     });

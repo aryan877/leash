@@ -138,7 +138,7 @@ export function KillBanner() {
   const { kill, events } = useLeash();
   const actors = useActors();
   if (!kill?.on) return null;
-  const by = actors.kill(kill.changedAt ?? "", true);
+  const by = actors.kill(true);
   // Who flipped it, when the most recent flip came from the Flagsmith dashboard (webhook).
   const last = events.find(
     (e) =>

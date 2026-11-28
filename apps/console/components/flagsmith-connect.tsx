@@ -1,37 +1,18 @@
 "use client";
 
-import type { ChecklistItem } from "@leash/database";
-import { Button, Card, cn, Field, Input, Spinner } from "@leash/ui";
-import { Check, CircleDashed, CircleX, Server } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { Button, Card, cn, Field, Input, Skeleton, Spinner } from "@leash/ui";
+import { ArrowUpRight, Check, CircleDashed, CircleX, Server } from "lucide-react";
+import { type FormEvent, useEffect, useMemo, useState } from "react";
+import {
+  type ConnectRequest,
+  createApi,
+  type FlagsmithStatus,
+  type ProvisionStep,
+} from "@/lib/api";
 
-export interface ConnectionView {
-  status: "pending" | "connected" | "error";
-  apiUrl: string;
-  projectId: number | null;
-  environmentKey: string | null;
-  checklist: ChecklistItem[] | null;
-  error: string | null;
-  connectedAt: string | null;
-}
+const bundledOffered = process.env.NODE_ENV !== "production";
 
-interface State {
-  connection: ConnectionView | null;
-  bundled: { apiUrl: string } | null;
-}
-
-export function useFlagsmithConnection(org: string) {
-  const [state, setState] = useState<State | null>(null);
-  useEffect(() => {
-    fetch(`/api/orgs/${org}/flagsmith`, { cache: "no-store" })
-      .then((r) => r.json())
-      .then((s: State) => setState(s))
-      .catch(() => setState({ connection: null, bundled: null }));
-  }, [org]);
-  return [state, setState] as const;
-}
-
-function StepIcon({ status }: { status: ChecklistItem["status"] | "running" }) {
+function StepIcon({ status }: { status: ProvisionStep["status"] | "running" }) {
   if (status === "running") return <Spinner className="size-4 text-gray-900" />;
   if (status === "done")
     return (
@@ -43,7 +24,7 @@ function StepIcon({ status }: { status: ChecklistItem["status"] | "running" }) {
   return <CircleX className="size-4 text-red-900" aria-hidden />;
 }
 
-export function Checklist({ items, running }: { items: ChecklistItem[]; running: boolean }) {
+export function Checklist({ items, running }: { items: ProvisionStep[]; running: boolean }) {
   return (
     <ol className="flex flex-col">
       {items.map((item) => (
@@ -64,24 +45,29 @@ export function Checklist({ items, running }: { items: ChecklistItem[]; running:
               {item.detail}
             </span>
           ) : null}
-          {item.status === "missing" ? (
-            <span className="shrink-0 text-12 text-amber-900">to create</span>
-          ) : null}
         </li>
       ))}
       {running ? (
         <li className="flex items-center gap-3 py-2.5 text-14 text-gray-900">
           <StepIcon status="running" />
-          Checking Flagsmith…
+          Working in Flagsmith…
         </li>
       ) : null}
     </ol>
   );
 }
 
+const statusLook: Record<FlagsmithStatus["status"], { label: string; className: string }> = {
+  connected: { label: "Connected", className: "bg-green-200 text-green-900" },
+  pending: { label: "Provisioning", className: "bg-amber-200 text-amber-900" },
+  error: { label: "Couldn't connect", className: "bg-red-200 text-red-900" },
+  not_connected: { label: "Not connected", className: "bg-gray-alpha-200 text-gray-900" },
+};
+
 /**
- * Connect an organisation to Flagsmith: paste an API URL + organisation API key, or use the
- * bundled local instance in dev. The checklist streams in as Leash checks each piece.
+ * Connects an organisation to Flagsmith through the gateway, which provisions everything Leash
+ * needs (project, Agents environment, cap_* flags, kill switch, trusted-agents segment, autonomy
+ * experiment, Feature Health, webhook) and streams one checklist step at a time.
  */
 export function FlagsmithConnect({
   org,
@@ -90,113 +76,104 @@ export function FlagsmithConnect({
 }: {
   org: string;
   canEdit: boolean;
-  onDone?: (status: ConnectionView["status"]) => void;
+  onDone?: (status: FlagsmithStatus) => void;
 }) {
-  const [state, setState] = useFlagsmithConnection(org);
+  const api = useMemo(() => createApi(org), [org]);
+  const [status, setStatus] = useState<FlagsmithStatus | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [steps, setSteps] = useState<ProvisionStep[] | null>(null);
+  const [running, setRunning] = useState<"bundled" | "custom" | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [apiUrl, setApiUrl] = useState("https://api.flagsmith.com");
   const [adminKey, setAdminKey] = useState("");
-  const [items, setItems] = useState<ChecklistItem[] | null>(null);
-  const [running, setRunning] = useState(false);
-  const [result, setResult] = useState<{
-    status: ConnectionView["status"];
-    error: string | null;
-  } | null>(null);
 
-  const run = async (body: Record<string, string>) => {
-    setRunning(true);
-    setItems([]);
-    setResult(null);
-    const res = await fetch(`/api/orgs/${org}/flagsmith`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok || !res.body) {
-      const err = (await res.json().catch(() => ({}))) as { error?: string };
-      setResult({ status: "error", error: err.error ?? `Leash answered ${res.status}.` });
-      setRunning(false);
-      return;
+  useEffect(() => {
+    api
+      .flagsmith()
+      .then(setStatus)
+      .catch((err: Error) => setError(err.message))
+      .finally(() => setLoading(false));
+  }, [api]);
+
+  const connect = async (body: ConnectRequest) => {
+    setRunning("bundled" in body ? "bundled" : "custom");
+    setSteps([]);
+    setError(null);
+    try {
+      const done = await api.connectFlagsmith(body, (step) =>
+        setSteps((list) => [...(list ?? []).filter((s) => s.id !== step.id), step]),
+      );
+      setStatus(done);
+      setSteps(done.checklist.length ? done.checklist : null);
+      if (done.error) setError(done.error);
+      onDone?.(done);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRunning(null);
     }
-    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-    let buffer = "";
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += value;
-      const lines = buffer.split("\n");
-      buffer = lines.pop() ?? "";
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        const msg = JSON.parse(line) as
-          | { type: "step"; item: ChecklistItem }
-          | { type: "done"; status: ConnectionView["status"]; error: string | null };
-        if (msg.type === "step") setItems((list) => [...(list ?? []), msg.item]);
-        else {
-          setResult({ status: msg.status, error: msg.error });
-          onDone?.(msg.status);
-        }
-      }
-    }
-    setRunning(false);
-    const fresh = await fetch(`/api/orgs/${org}/flagsmith`, { cache: "no-store" }).then((r) =>
-      r.json(),
-    );
-    setState(fresh as State);
   };
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    void run({ mode: "custom", apiUrl, adminKey });
+    void connect({ apiUrl: apiUrl.trim(), adminKey: adminKey.trim() });
   };
 
-  const current = state?.connection;
-  const shown = items ?? current?.checklist ?? null;
-  const status = result?.status ?? current?.status ?? null;
+  const shown = steps ?? status?.checklist ?? [];
+  const look = status ? statusLook[status.status] : null;
 
   return (
     <div className="flex flex-col gap-4">
-      {status ? (
-        <div className="flex items-center gap-2 text-13">
+      {loading ? (
+        <Skeleton className="h-6 w-64" />
+      ) : look ? (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-13">
           <span
             className={cn(
-              "inline-flex h-6 items-center gap-1.5 rounded-full px-2 font-medium text-12",
-              status === "connected"
-                ? "bg-green-200 text-green-900"
-                : status === "error"
-                  ? "bg-red-200 text-red-900"
-                  : "bg-amber-200 text-amber-900",
+              "inline-flex h-6 items-center rounded-full px-2 font-medium text-12",
+              look.className,
             )}
           >
-            {status === "connected"
-              ? "Connected"
-              : status === "error"
-                ? "Couldn't connect"
-                : "Needs provisioning"}
+            {look.label}
           </span>
-          {current?.apiUrl ? (
-            <span className="font-mono text-12 text-gray-900">{current.apiUrl}</span>
+          {status?.apiUrl ? (
+            <span className="font-mono text-12 text-gray-900">{status.apiUrl}</span>
           ) : null}
-          {current?.projectId ? (
-            <span className="text-12 text-gray-800">project {current.projectId}</span>
+          {status?.projectId ? (
+            <span className="text-12 text-gray-800">project {status.projectId}</span>
+          ) : null}
+          {status?.dashboardUrl ? (
+            <a
+              href={status.dashboardUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-0.5 text-12 text-gray-1000 hover:underline"
+            >
+              Open in Flagsmith <ArrowUpRight className="size-3.5" aria-hidden />
+            </a>
           ) : null}
         </div>
       ) : null}
 
       {canEdit ? (
         <>
-          {state?.bundled ? (
+          {bundledOffered ? (
             <Card className="flex flex-wrap items-center gap-3 px-4 py-3.5">
               <span className="inline-flex size-8 items-center justify-center rounded-md bg-gray-alpha-200">
                 <Server className="size-4" aria-hidden />
               </span>
               <div className="min-w-0 flex-1">
                 <p className="font-medium text-14 text-gray-1000">Bundled local Flagsmith</p>
-                <p className="truncate font-mono text-12 text-gray-900">{state.bundled.apiUrl}</p>
+                <p className="text-12 text-gray-900">
+                  Leash creates a Flagsmith organisation just for this team on the Flagsmith that
+                  ships with it. Development only.
+                </p>
               </div>
               <Button
                 variant="primary"
-                loading={running}
-                onClick={() => void run({ mode: "bundled" })}
+                loading={running === "bundled"}
+                disabled={running !== null}
+                onClick={() => void connect({ bundled: true })}
               >
                 Use the bundled local Flagsmith
               </Button>
@@ -206,6 +183,7 @@ export function FlagsmithConnect({
             <Field label="Flagsmith API URL" htmlFor="fs-url">
               <Input
                 id="fs-url"
+                type="url"
                 value={apiUrl}
                 onChange={(e) => setApiUrl(e.target.value)}
                 required
@@ -217,19 +195,26 @@ export function FlagsmithConnect({
                 type="password"
                 autoComplete="off"
                 placeholder="Organisation settings → API keys"
+                minLength={8}
                 value={adminKey}
                 onChange={(e) => setAdminKey(e.target.value)}
                 required
               />
             </Field>
-            <Button type="submit" variant="secondary" size="md" loading={running}>
+            <Button
+              type="submit"
+              variant="secondary"
+              size="md"
+              loading={running === "custom"}
+              disabled={running !== null}
+            >
               Connect
             </Button>
           </form>
           <p className="-mt-1 text-12 text-gray-800">
-            The key is encrypted with this server's LEASH_SECRET before it's stored. Leash uses it
-            to create the project “Leash”, the Agents environment, the cap_* flags, the kill switch,
-            the trusted-agents segment, the autonomy experiment, Feature Health and the webhook.
+            The key is encrypted before it's stored. Leash uses it to create the project “Leash”,
+            the Agents environment, the cap_* flags, the kill switch, the trusted-agents segment,
+            the earned-autonomy experiment, Feature Health and a signed webhook back to Leash.
           </p>
         </>
       ) : (
@@ -238,16 +223,12 @@ export function FlagsmithConnect({
         </p>
       )}
 
-      {shown && shown.length > 0 ? (
-        <Card className="px-4 py-1">
-          <Checklist items={shown} running={running} />
-        </Card>
-      ) : running ? (
-        <Card className="px-4 py-1">
-          <Checklist items={[]} running />
+      {shown.length > 0 || running ? (
+        <Card className="px-4 py-1" aria-live="polite">
+          <Checklist items={shown} running={running !== null} />
         </Card>
       ) : null}
-      {result?.error ? <p className="text-13 text-red-900">{result.error}</p> : null}
+      {error ? <p className="text-13 text-red-900">{error}</p> : null}
     </div>
   );
 }

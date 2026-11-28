@@ -8,15 +8,14 @@ import { useLeash } from "./store";
 
 export type Actor = { name: string; image: string | null; userId?: string };
 
-const near = (a: string, b: string, ms = 20_000) => Math.abs(Date.parse(a) - Date.parse(b)) <= ms;
-
 /**
- * Who did it, as a member: from the gateway (`actorUserId` on events, `decidedBy` on approvals)
- * or, with the v1 gateway, from the console's own record of the action.
+ * Who did it, as a member of this organisation. The gateway records `actorUserId` on every event a
+ * person caused (approve, deny, grant, revoke, kill, policy); `decidedBy` keeps the name as well.
  */
 export function useActors() {
   const { person, members } = usePlatform();
-  const { actions } = useLeash();
+  const { events } = useLeash();
+
   const byUser = useCallback(
     (userId: string | null | undefined): Actor | null => {
       if (!userId) return null;
@@ -29,22 +28,20 @@ export function useActors() {
   const approval = useCallback(
     (a: Approval): Actor | null => {
       if (a.status === "pending" || a.status === "expired") return null;
-      const recorded = actions.find((x) => x.type === "approval" && x.targetId === a.id);
-      return byUser(recorded?.userId) ?? person(a.decidedBy);
+      const e = events.find(
+        (x) => x.type === "approval" && x.approval.id === a.id && x.approval.status === a.status,
+      );
+      return byUser(e?.actorUserId) ?? person(a.decidedBy);
     },
-    [actions, byUser, person],
-  );
-
-  const grant = useCallback(
-    (grantId: string): Actor | null =>
-      byUser(actions.find((x) => x.type === "grant" && x.targetId === grantId)?.userId),
-    [actions, byUser],
+    [events, byUser, person],
   );
 
   const kill = useCallback(
-    (at: string, on: boolean): Actor | null =>
-      byUser(actions.find((x) => x.type === "kill" && x.on === on && near(x.at, at))?.userId),
-    [actions, byUser],
+    (on: boolean): Actor | null => {
+      const e = events.find((x) => x.type === "kill" && x.kill.on === on);
+      return byUser(e?.actorUserId);
+    },
+    [events, byUser],
   );
 
   const event = useCallback(
@@ -52,13 +49,11 @@ export function useActors() {
       const direct = byUser(e.actorUserId);
       if (direct) return direct;
       if (e.type === "approval") return approval(e.approval);
-      if (e.type === "grant" && e.grant.revokedAt) return grant(e.grant.id);
-      if (e.type === "kill") return kill(e.kill.changedAt ?? e.at, e.kill.on);
       if (e.type === "flagsmith" && e.change.changedBy) return person(e.change.changedBy);
       return null;
     },
-    [approval, byUser, grant, kill, person],
+    [approval, byUser, person],
   );
 
-  return { approval, grant, kill, event };
+  return { approval, kill, event };
 }

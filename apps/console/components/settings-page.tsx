@@ -92,33 +92,36 @@ function General() {
 
 function Gateway() {
   const { organization } = usePlatform();
-  const [mode, setMode] = useState<string | null>(null);
+  const [state, setState] = useState<"multi" | "single" | "offline" | null>(null);
   useEffect(() => {
     fetch(`/api/leash/${organization.slug}/health`, { cache: "no-store" })
-      .then((r) => setMode(r.ok ? (r.headers.get("x-leash-gateway-mode") ?? "unknown") : "offline"))
-      .catch(() => setMode("offline"));
+      .then(async (r) => {
+        if (!r.ok) return setState("offline");
+        const h = (await r.json()) as { multiTenant?: boolean };
+        setState(h.multiTenant ? "multi" : "single");
+      })
+      .catch(() => setState("offline"));
   }, [organization.slug]);
-  const copy: Record<string, { tone: "green" | "amber" | "red" | "gray"; text: string }> = {
+  const copy = {
     multi: {
-      tone: "green",
-      text: "Multi-tenant: the gateway enforces this organisation's roles itself.",
+      tone: "green" as const,
+      text: "Multi-tenant. The gateway checks this organisation's roles again and records who did what.",
     },
-    legacy: {
-      tone: "amber",
-      text: "Single-tenant v1 gateway: the console checks roles and records who acted before proxying.",
+    single: {
+      tone: "amber" as const,
+      text: "This gateway is single-tenant, so it can't serve teams. Upgrade it.",
     },
-    offline: { tone: "red", text: "The gateway isn't answering." },
+    offline: { tone: "red" as const, text: "The gateway isn't answering." },
   };
-  const c = mode
-    ? (copy[mode] ?? { tone: "gray" as const, text: mode })
-    : { tone: "gray" as const, text: "Checking…" };
+  const c = state ? copy[state] : { tone: "gray" as const, text: "Checking…" };
   return (
     <Card>
       <CardHeader>
         <div>
           <CardTitle>Gateway</CardTitle>
           <CardDescription>
-            The console reaches it server-side with LEASH_INTERNAL_TOKEN.
+            The console calls it server-side with LEASH_INTERNAL_TOKEN and your role. Agents call it
+            with agent tokens, which can ask but never approve: approvals need a person.
           </CardDescription>
         </div>
       </CardHeader>
