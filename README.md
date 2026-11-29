@@ -33,6 +33,21 @@ The same login opens [Leash's own Flagsmith](https://leash-flags.aryankumar.dev)
 - **Agents earn freedom with a real experiment.** Trusted agents reading prod without asking: 58% fewer interruptions, no rise in critical attempts.
 - **One command** puts it into Claude Code, Cursor, Codex, Gemini CLI, Copilot CLI or OpenCode.
 
+### By the numbers
+
+| **-58.2%** | **>99%** | **6** | **674** | **735 ms** | **~1.2k** |
+|:---:|:---:|:---:|:---:|:---:|:---:|
+| human interruptions for trusted agents, in Flagsmith Experimentation | Flagsmith's chance that earned autonomy wins | coding agents, each through its official hook | tests passing | how fast a "read-only" Prisma command emptied a copy of prod | tokens for a whole agent incident with the Flagsmith CLI |
+
+### Before and after
+
+| Without Leash | With Leash |
+|---|---|
+| `prisma migrate diff … --shadow-database-url "$PROD_DATABASE_URL"`, which Prisma calls read-only, emptied a copy of prod: **2,028 rows gone in 735 ms** ([evidence](demo/EVIDENCE.md)) | The command is held before it runs. Changing prod data is a critical power, so a teammate has to say yes with the exact command in front of them. |
+| An agent can delete its own hook and carry on | Touching the hook is `leash_tamper`, set to Block |
+| "Can I run this?" lives in chat, and nobody remembers who said yes | Every yes is a Flagsmith identity override with a name and an expiry |
+| Stopping every agent means messaging every developer | One flag, `leash_kill_switch`, stops them all |
+
 <img src="docs/images/approvals.png" width="900" alt="Leash Inbox: agents waiting on you, each with a countdown; Claude Code wants to run prisma migrate diff with production as the shadow database; approve for 5 or 15 minutes, or deny">
 
 ## Tracks at a glance
