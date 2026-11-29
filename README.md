@@ -277,6 +277,8 @@ WeMakeDevs × Flagsmith, Nov 26 to 29 2026. Submitted to **Track 02 (AI Agents a
 (Leash runs on self-hosted Flagsmith and ships a one-command bundled instance), **Track 01** (the earned-autonomy
 experiment) and **Track 04** (the `leash-incident` Agent Skill).
 AI coding tools were used to build it (Claude Code), and every line was reviewed.
+While building it I found and reported a Flagsmith bug: read-only users see "Data warehouse not configured" on
+Experiments when the real problem is a 403 ([Flagsmith#9190](https://github.com/Flagsmith/flagsmith/issues/9190)).
 
 ## License
 
