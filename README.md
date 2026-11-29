@@ -74,7 +74,7 @@ with no central control, no temporary access, no "stop everyone" and no record o
  Gemini ── BeforeTool ─────┤   ~2 ms, local rules     • cap_* on for THIS agent?         │
  Copilot ─ preToolUse ─────┤   safe → allow now         (default · segment · override)   │
  OpenCode ─ plugin ────────┘                          • ask → your team approves         │
-                                                        → 10-min identity override       │
+                                                        → timed identity override        │
                                                         → removed at expiry              │
                                                       • misbehaving agent → Feature Health
                                                       • A/B test: earned autonomy        │
@@ -86,7 +86,7 @@ with no central control, no temporary access, no "stop everyone" and no record o
    databases, Railway `volumeDelete`, `terraform destroy`, `.env | curl`, force-pushes, `rm -rf ~`. A prompt
    injection can't argue with a regex, and the same command always gets the same answer.
 3. **Flagsmith decides.** Each power is a flag that's off by default. Trusted agents get some powers through a segment. A human's
-   "approve for 10 minutes" becomes a per-agent identity override, and Leash removes it when time's up.
+   "approve for 15 minutes" becomes a per-agent identity override, and Leash removes it when time's up.
 4. **Every answer has a name on it.** Approvals, denials, grants and kill-switch flips record which teammate did
    it, and the agent is told why in plain words.
 5. **It fails closed.** If the gateway or Flagsmith is unreachable, critical actions are refused.
@@ -99,7 +99,7 @@ with no central control, no temporary access, no "stop everyone" and no record o
 | **Remote config** | each switch carries its rule: `{"mode": "ask" \| "deny", "maxGrantMinutes": 15}` |
 | **Identities + traits** | every agent is an identity (`claude-code@aryans-macbook`) with `tool`, `owner`, `repo` and `trust` traits; client-side traits are off, so an agent can't raise its own `trust` |
 | **Segments** | `trusted-agents` (trust ≥ 2) get standing permissions |
-| **Identity overrides** | "Approve for 10 min" turns a power on for exactly one agent, and Leash removes the override at expiry |
+| **Identity overrides** | "Approve for 5 or 15 min" turns a power on for exactly one agent, and Leash removes the override at expiry |
 | **Kill switch flag** | `leash_kill_switch` refuses every risky action from every agent |
 | **Experimentation** | **Earned autonomy**: should agents read production without asking? Flagsmith splits sessions 50/50 and measures `human_interruptions` (goal), `critical_attempts` (guardrail) and `tasks_completed` with its Bayesian engine. The winner ships with one click. |
 | **Feature Health** | repeated critical attempts or a prompt-injection-shaped command mark that power **unhealthy in Flagsmith** |
