@@ -10,8 +10,7 @@
 <a href="https://leash.aryankumar.dev"><b>Try it live</b></a> &nbsp;·&nbsp;
 <a href="#tracks-at-a-glance"><b>Tracks at a glance</b></a>
 
-Judge login: `judge@leash.demo` / `Judge-Leash-2026`<br>
-The same login opens [Leash's own Flagsmith](https://leash-flags.aryankumar.dev), where every rule is a real flag and the experiment results live.
+No sign-up needed: open the live site and click **Try the demo**. It drops you into Rentflow, the team from the video.
 
 <img src="docs/images/marks/claude-code.svg" width="40" alt="Claude Code" title="Claude Code"> <img src="docs/images/marks/cursor.svg" width="40" alt="Cursor" title="Cursor"> <img src="docs/images/marks/codex.svg" width="40" alt="Codex" title="Codex"> <img src="docs/images/marks/gemini.svg" width="40" alt="Gemini CLI" title="Gemini CLI"> <img src="docs/images/marks/copilot.svg" width="40" alt="Copilot CLI" title="Copilot CLI"> <img src="docs/images/marks/opencode.svg" width="40" alt="OpenCode" title="OpenCode"> &nbsp; ➜ &nbsp; <img src="docs/images/marks/flagsmith.svg" width="40" alt="Flagsmith" title="Flagsmith">
 
@@ -172,8 +171,11 @@ All six adapters plug into each agent's **official** pre-execution hook:
 
 [leash.aryankumar.dev](https://leash.aryankumar.dev) runs this repo: the console, the gateway at
 `leash-api.aryankumar.dev` and Leash's self-hosted Flagsmith v2.294 at `leash-flags.aryankumar.dev`, behind a
-Cloudflare tunnel. The judge account is an admin of **Rentflow**, the organisation from the demo video, with its real
-history and the finished experiment. You can also sign up and create your own organisation.
+Cloudflare tunnel. **Try the demo** on the sign-in page opens **Rentflow**, the organisation from the video, with its real history and
+the finished experiment. You can also sign up and create your own organisation.
+
+To look around Leash's Flagsmith itself (the flags, the segment and the experiment), sign in at
+[leash-flags.aryankumar.dev](https://leash-flags.aryankumar.dev) with `judge@leash.demo`, password `Judge-Leash-2026`.
 
 To put your own agent on the live Leash, create a token under **Settings → Install & tokens** and run:
 

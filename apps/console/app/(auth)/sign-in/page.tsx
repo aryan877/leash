@@ -1,4 +1,5 @@
 import { enabledProviders } from "@leash/auth";
+import { Button } from "@leash/ui";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -36,6 +37,20 @@ export default async function SignIn({
         </>
       }
     >
+      {process.env.LEASH_DEMO_EMAIL ? (
+        <form
+          action="/demo"
+          method="post"
+          className="mb-2 flex flex-col gap-2 rounded-lg bg-gray-alpha-100 p-3 text-center"
+        >
+          <Button type="submit" variant="primary" size="md" className="w-full">
+            Try the demo
+          </Button>
+          <p className="text-12 text-gray-900">
+            Opens Rentflow, the team from the video. No account needed.
+          </p>
+        </form>
+      ) : null}
       <SocialSignIn providers={enabledProviders()} next={safeNext(next)} />
       <SignInForm next={safeNext(next)} email={email} />
     </AuthShell>
