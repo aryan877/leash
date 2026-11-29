@@ -15,7 +15,7 @@ a few minutes when a human approves, switched off again by itself, and one kill 
 [![Works with](https://img.shields.io/badge/works%20with-6%20coding%20agents-0a0a0a?style=flat-square)](#works-with-the-agents-you-already-use)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](#license)
 
-**[Try it live: leash.aryankumar.dev](https://leash.aryankumar.dev)** · sign in as `judge@leash.demo` / `Judge-Leash-2026`<br>
+**[Watch the 3-minute demo](https://youtu.be/cxPez2g3NWg)** · **[Try it live: leash.aryankumar.dev](https://leash.aryankumar.dev)** · sign in as `judge@leash.demo` / `Judge-Leash-2026`<br>
 The same login opens [Leash's own Flagsmith](https://leash-flags.aryankumar.dev) (view only), where every rule is a real flag.
 
 <img src="docs/images/approvals.png" width="900" alt="Leash Inbox: agents waiting on you, each with a countdown; Claude Code wants to run prisma migrate diff with production as the shadow database; approve for 5 or 15 minutes, or deny">
