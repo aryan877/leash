@@ -11,7 +11,7 @@
 <a href="#tracks-at-a-glance"><b>Tracks at a glance</b></a>
 
 Judge login: `judge@leash.demo` / `Judge-Leash-2026`<br>
-The same login opens [Leash's own Flagsmith](https://leash-flags.aryankumar.dev) (view only), where every rule is a real flag.
+The same login opens [Leash's own Flagsmith](https://leash-flags.aryankumar.dev), where every rule is a real flag and the experiment results live.
 
 <img src="docs/images/marks/claude-code.svg" width="40" alt="Claude Code" title="Claude Code"> <img src="docs/images/marks/cursor.svg" width="40" alt="Cursor" title="Cursor"> <img src="docs/images/marks/codex.svg" width="40" alt="Codex" title="Codex"> <img src="docs/images/marks/gemini.svg" width="40" alt="Gemini CLI" title="Gemini CLI"> <img src="docs/images/marks/copilot.svg" width="40" alt="Copilot CLI" title="Copilot CLI"> <img src="docs/images/marks/opencode.svg" width="40" alt="OpenCode" title="OpenCode"> &nbsp; ➜ &nbsp; <img src="docs/images/marks/flagsmith.svg" width="40" alt="Flagsmith" title="Flagsmith">
 
