@@ -1,6 +1,7 @@
 "use client";
 
 import { AlertTriangleIcon, KeyIcon } from "@leash/icons";
+import { agentMark } from "@leash/icons/marks";
 import {
   Button,
   Card,
@@ -176,7 +177,18 @@ export function InstallSnippets({ token }: { token?: string }) {
         label="Agent"
         value={tool}
         onValueChange={setTool}
-        options={agents.map((a) => ({ value: a.id, label: a.label }))}
+        options={agents.map((a) => {
+          const Mark = agentMark(a.id);
+          return {
+            value: a.id,
+            label: (
+              <>
+                <Mark size={15} />
+                {a.label}
+              </>
+            ),
+          };
+        })}
       />
       <CodeBlock
         code={`curl -fsSL ${appUrl}/install.sh | sh -s -- --token ${value} --agent ${current.id}`}
