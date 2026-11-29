@@ -15,6 +15,9 @@ a few minutes when a human approves, switched off again by itself, and one kill 
 [![Works with](https://img.shields.io/badge/works%20with-6%20coding%20agents-0a0a0a?style=flat-square)](#works-with-the-agents-you-already-use)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](#license)
 
+**[Try it live: leash.aryankumar.dev](https://leash.aryankumar.dev)** · sign in as `judge@leash.demo` / `Judge-Leash-2026`<br>
+The same login opens [Leash's own Flagsmith](https://leash-flags.aryankumar.dev) (view only), where every rule is a real flag.
+
 <img src="docs/images/approvals.png" width="900" alt="Leash Inbox: agents waiting on you, each with a countdown; Claude Code wants to run prisma migrate diff with production as the shadow database; approve for 5 or 15 minutes, or deny">
 
 </div>
@@ -123,6 +126,19 @@ All six adapters plug into each agent's **official** pre-execution hook:
 | **Sessions:** a live sidebar of agents, a timeline where each request reads as one story, and the Flagsmith inspector | **Experiment:** Flagsmith Experimentation decides when agents have earned more freedom |
 | <img src="docs/images/rules.png" alt="Rules: Allow, Ask or Block for each power, written to Flagsmith, with live grants as exceptions"> | <img src="docs/images/activity.png" alt="Activity: every risky attempt and how it ended, plus every grant, kill-switch flip and Flagsmith change"> |
 | **Rules:** Allow · Ask · Block per power, saved to Flagsmith | **Activity:** what agents tried and who decided |
+
+## Live demo
+
+[leash.aryankumar.dev](https://leash.aryankumar.dev) runs this repo: the console, the gateway at
+`leash-api.aryankumar.dev` and Leash's self-hosted Flagsmith v2.294 at `leash-flags.aryankumar.dev`, behind a
+Cloudflare tunnel. The judge account is an admin of **Rentflow**, the organisation from the demo video, with its real
+history and the finished experiment. You can also sign up and create your own organisation.
+
+To put your own agent on the live Leash, create a token under **Settings → Install & tokens** and run:
+
+```bash
+curl -fsSL https://leash.aryankumar.dev/install.sh | sh -s -- --token lsh_… --agent claude-code
+```
 
 ## Quick start (local)
 

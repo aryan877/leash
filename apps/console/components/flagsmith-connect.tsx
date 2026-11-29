@@ -16,7 +16,9 @@ import {
   type ProvisionStep,
 } from "@/lib/api";
 
-const bundledOffered = process.env.NODE_ENV !== "production";
+// Offered in development, and on a hosted Leash that runs its own Flagsmith for new teams.
+const bundledOffered =
+  process.env.NODE_ENV !== "production" || process.env.NEXT_PUBLIC_LEASH_BUNDLED_FLAGSMITH === "1";
 
 function StepIcon({ status }: { status: ProvisionStep["status"] | "running" }) {
   if (status === "running") return <Spinner className="size-4 text-gray-900" />;
@@ -179,10 +181,10 @@ export function FlagsmithConnect({
                 <ServerIcon className="size-4" aria-hidden />
               </span>
               <div className="min-w-0 flex-1">
-                <p className="font-medium text-14 text-gray-1000">Bundled local Flagsmith</p>
+                <p className="font-medium text-14 text-gray-1000">Leash's own Flagsmith</p>
                 <p className="text-12 text-gray-900">
-                  Leash creates a Flagsmith organisation just for this team on the Flagsmith that
-                  ships with it. Development only.
+                  Leash creates a Flagsmith organisation just for this team on the self-hosted
+                  Flagsmith that runs with it.
                 </p>
               </div>
               <Button
@@ -191,7 +193,7 @@ export function FlagsmithConnect({
                 disabled={running !== null}
                 onClick={() => void connect({ bundled: true })}
               >
-                Use the bundled local Flagsmith
+                Use Leash's Flagsmith
               </Button>
             </Card>
           ) : null}
