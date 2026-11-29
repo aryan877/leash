@@ -1,26 +1,48 @@
 <div align="center">
 
-<img src="docs/images/logo.svg" width="72" alt="Leash">
+<img src="docs/images/logo.svg" width="112" alt="Leash">
 
 # Leash
 
 ### Feature flags for what your AI agents are allowed to do.
 
-Claude Code, Cursor, Codex, Gemini CLI, Copilot CLI and OpenCode can now run anything on your machine.
-Leash puts every dangerous power behind a **Flagsmith** switch. It's off by default, turned on for one agent for
-a few minutes when a human approves, switched off again by itself, and one kill switch stops every agent at once.
+<a href="https://youtu.be/cxPez2g3NWg"><b>▶ Watch the 3-minute demo</b></a> &nbsp;·&nbsp;
+<a href="https://leash.aryankumar.dev"><b>Try it live</b></a> &nbsp;·&nbsp;
+<a href="#tracks-at-a-glance"><b>Tracks at a glance</b></a>
+
+Judge login: `judge@leash.demo` / `Judge-Leash-2026`<br>
+The same login opens [Leash's own Flagsmith](https://leash-flags.aryankumar.dev) (view only), where every rule is a real flag.
+
+<img src="docs/images/marks/claude-code.svg" width="40" alt="Claude Code" title="Claude Code"> <img src="docs/images/marks/cursor.svg" width="40" alt="Cursor" title="Cursor"> <img src="docs/images/marks/codex.svg" width="40" alt="Codex" title="Codex"> <img src="docs/images/marks/gemini.svg" width="40" alt="Gemini CLI" title="Gemini CLI"> <img src="docs/images/marks/copilot.svg" width="40" alt="Copilot CLI" title="Copilot CLI"> <img src="docs/images/marks/opencode.svg" width="40" alt="OpenCode" title="OpenCode"> &nbsp; ➜ &nbsp; <img src="docs/images/marks/flagsmith.svg" width="40" alt="Flagsmith" title="Flagsmith">
 
 [![Built on Flagsmith](https://img.shields.io/badge/built%20on-Flagsmith%20v2.294-6633ff?style=flat-square)](https://flagsmith.com)
-[![Toggle Wars 2026](https://img.shields.io/badge/Toggle%20Wars%202026-Track%2002%20·%20AI%20Agents%20and%20Feature%20Flags-111?style=flat-square)](https://www.wemakedevs.org/hackathons/flagsmith)
-[![Works with](https://img.shields.io/badge/works%20with-6%20coding%20agents-0a0a0a?style=flat-square)](#works-with-the-agents-you-already-use)
+[![Toggle Wars 2026](https://img.shields.io/badge/Toggle%20Wars%202026-Tracks%2001%20·%2002%20·%2003%20·%2004-111?style=flat-square)](https://www.wemakedevs.org/hackathons/flagsmith)
+[![Live](https://img.shields.io/badge/live-leash.aryankumar.dev-16a34a?style=flat-square)](https://leash.aryankumar.dev)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](#license)
 
-**[Watch the 3-minute demo](https://youtu.be/cxPez2g3NWg)** · **[Try it live: leash.aryankumar.dev](https://leash.aryankumar.dev)** · sign in as `judge@leash.demo` / `Judge-Leash-2026`<br>
-The same login opens [Leash's own Flagsmith](https://leash-flags.aryankumar.dev) (view only), where every rule is a real flag.
+<a href="https://youtu.be/cxPez2g3NWg"><img src="https://img.youtube.com/vi/cxPez2g3NWg/maxresdefault.jpg" width="820" alt="Watch the Leash demo on YouTube"></a>
+
+</div>
+
+## Leash in 30 seconds
+
+- **Every risky thing an AI agent can do is a Flagsmith flag**, off by default: prod data, infra, deploys, force-pushes, secrets, publishing.
+- **Safe work runs instantly.** Risky work goes to a teammate's Inbox with the exact command and a timer.
+- **A yes lasts 5 or 15 minutes.** It's a Flagsmith identity override on that one agent, and Leash removes it when time is up.
+- **One flag stops every agent.** Flip `leash_kill_switch` in Leash or in the Flagsmith dashboard.
+- **Agents earn freedom with a real experiment.** Trusted agents reading prod without asking: 58% fewer interruptions, no rise in critical attempts.
+- **One command** puts it into Claude Code, Cursor, Codex, Gemini CLI, Copilot CLI or OpenCode.
 
 <img src="docs/images/approvals.png" width="900" alt="Leash Inbox: agents waiting on you, each with a countdown; Claude Code wants to run prisma migrate diff with production as the shadow database; approve for 5 or 15 minutes, or deny">
 
-</div>
+## Tracks at a glance
+
+| Track | What Leash does | Proof |
+|---|---|---|
+| **01 · Test Something Real** | *Earned autonomy:* should trusted agents read production without asking? | Flagsmith Experimentation: auto beat ask by **-58.2%** human interruptions, **>99%** chance to win, guardrail held, rolled out to `trusted-agents` ([see it in Flagsmith](docs/images/flagsmith-experiment.jpg)) |
+| **02 · AI Agents and Feature Flags** | Every agent power is a flag. Risky steps wait for a human yes in the Inbox. | 6 real agents through their official hooks, Claude Code in the [demo video](https://youtu.be/cxPez2g3NWg), a [live gateway](https://leash.aryankumar.dev) |
+| **03 · Build on Open Source Flagsmith** | Self-hosted Flagsmith v2.294 is Leash's brain. One click provisions everything a team needs. | [`infra/flagsmith.compose.yml`](infra/flagsmith.compose.yml), live at [leash-flags.aryankumar.dev](https://leash-flags.aryankumar.dev), a typed Admin API client in `packages/flagsmith` |
+| **04 · Flagsmith Agent Skills** | [`skills/leash-incident`](skills/leash-incident/SKILL.md) puts out an agent fire with the Flagsmith CLI. | One recorded run: **31 CLI calls, about 1,193 tokens** of output, full undo included ([DEMO.md](skills/leash-incident/DEMO.md)) |
 
 ## The 9 seconds that started this
 
@@ -85,6 +107,10 @@ with no central control, no temporary access, no "stop everyone" and no record o
 | **Evaluation reasons** (v2.294) | every decision says *why*: `segment trusted-agents matched`, `identity override (grant)`, `default off` |
 | **CLI + Admin API + server SDK** | provisioning, the kill switch, overrides and evaluation |
 
+The earned-autonomy experiment, finished in Flagsmith: auto cut human interruptions by 58.2% with over 99% chance to be best, and now serves 100% of `trusted-agents`.
+
+<img src="docs/images/flagsmith-experiment.jpg" width="900" alt="Flagsmith experiment Earned autonomy: prod_db_read, completed: auto beats Control by -58.2% human interruptions with over 99% probability; 128 users enrolled; rollout 100% auto for trusted-agents">
+
 When a team connects its Flagsmith, Leash provisions all of this itself and shows a live checklist:
 
 <img src="docs/images/connect-flagsmith.png" width="900" alt="Connect Flagsmith: a 13-step checklist creating the project, environment (client traits off), capability flags, kill switch, segment, experiment, metrics, Feature Health provider and signed webhook">
@@ -95,12 +121,12 @@ All six adapters plug into each agent's **official** pre-execution hook:
 
 | Agent | Official hook | Blocks | Asks a human |
 |---|---|---|---|
-| Claude Code | `PreToolUse` | ✅ | ✅ |
-| Cursor | `beforeShellExecution`, `beforeMCPExecution`, `beforeReadFile` | ✅ | ✅ |
-| GitHub Copilot CLI | `preToolUse` | ✅ | ✅ |
-| OpenAI Codex | `PreToolUse` | ✅ | ✅ (Leash waits for the human, then answers) |
-| Gemini CLI | `BeforeTool` | ✅ | ✅ (same) |
-| OpenCode | plugin `tool.execute.before` | ✅ | ✅ (same) |
+| <img src="docs/images/marks/claude-code.svg" width="20" align="center"> Claude Code | `PreToolUse` | ✅ | ✅ |
+| <img src="docs/images/marks/cursor.svg" width="20" align="center"> Cursor | `beforeShellExecution`, `beforeMCPExecution`, `beforeReadFile` | ✅ | ✅ |
+| <img src="docs/images/marks/copilot.svg" width="20" align="center"> GitHub Copilot CLI | `preToolUse` | ✅ | ✅ |
+| <img src="docs/images/marks/codex.svg" width="20" align="center"> OpenAI Codex | `PreToolUse` | ✅ | ✅ (Leash waits for the human, then answers) |
+| <img src="docs/images/marks/gemini.svg" width="20" align="center"> Gemini CLI | `BeforeTool` | ✅ | ✅ (same) |
+| <img src="docs/images/marks/opencode.svg" width="20" align="center"> OpenCode | plugin `tool.execute.before` | ✅ | ✅ (same) |
 
 ## A platform for the whole team
 
@@ -232,7 +258,7 @@ Postgres · Hono · Flagsmith v2.294 (self-hosted) · React Email · TypeScript 
 
 ## Built for Toggle Wars
 
-WeMakeDevs × Flagsmith, Nov 26–29 2026. Submitted to **Track 02 (AI Agents and Feature Flags)**, plus **Track 03**
+WeMakeDevs × Flagsmith, Nov 26 to 29 2026. Submitted to **Track 02 (AI Agents and Feature Flags)**, plus **Track 03**
 (Leash runs on self-hosted Flagsmith and ships a one-command bundled instance), **Track 01** (the earned-autonomy
 experiment) and **Track 04** (the `leash-incident` Agent Skill).
 AI coding tools were used to build it (Claude Code), and every line was reviewed.
