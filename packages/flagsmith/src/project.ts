@@ -88,7 +88,7 @@ async function ensureSegment(admin: FlagsmithAdmin, report: ProvisionReport) {
  */
 export async function ensureSegmentOverride(
   admin: FlagsmithAdmin,
-  input: { featureId: number; segmentId: number; value?: string; enabled?: boolean },
+  input: { featureId: number; segmentId: number; value: string; enabled?: boolean },
 ): Promise<"created" | "enabled" | "unchanged"> {
   const environment = await admin.getEnvironmentId();
   const bindings = unwrap(
@@ -134,9 +134,8 @@ export async function ensureSegmentOverride(
         body: {
           enabled: true,
           feature_segment: { segment: input.segmentId },
-          ...(input.value !== undefined && {
-            feature_state_value: { type: "unicode", string_value: input.value },
-          }),
+          // Flagsmith requires a value on every segment override (a 400 otherwise).
+          feature_state_value: { type: "unicode", string_value: input.value },
         } as never,
       },
     ),

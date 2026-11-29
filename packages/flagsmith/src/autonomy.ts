@@ -1,6 +1,7 @@
 import { flagFor } from "@leash/core";
 import { z } from "zod";
 import { type FlagsmithAdmin, FlagsmithAdminError, type Schemas, unwrap } from "./admin";
+import { capabilityValue } from "./flags";
 import { ensureSegmentOverride, findSegment, TRUSTED_SEGMENT } from "./project";
 
 /**
@@ -334,7 +335,8 @@ export async function refreshExperimentResults(admin: FlagsmithAdmin, experiment
 /**
  * Ships the auto arm as a standing permission: trusted agents get `cap_prod_db_read` on through
  * the `trusted-agents` segment override, the experiment's rollout is re-targeted to "auto" for
- * everyone (completing alone keeps serving the split), and the experiment is completed.
+ * everyone (completing alone keeps serving the split), and the experiment is completed. The
+ * permission comes first, so a refusal leaves the experiment running instead of "shipped".
  */
 export async function shipAutonomy(admin: FlagsmithAdmin, experimentId: number) {
   const capability = await admin.requireFeature(flagFor(AUTONOMY.capability));
@@ -342,6 +344,12 @@ export async function shipAutonomy(admin: FlagsmithAdmin, experimentId: number) 
   if (segmentId === null) {
     throw new FlagsmithAdminError("ship autonomy", 404, `No segment ${TRUSTED_SEGMENT}.`);
   }
+  const override = await ensureSegmentOverride(admin, {
+    featureId: capability.id,
+    segmentId,
+    value: capabilityValue(AUTONOMY.capability),
+    enabled: true,
+  });
   const flag = await ensureAutonomyFlag(admin);
   const path = { ...env(admin), experiment_id: experimentId };
   unwrap(
@@ -368,11 +376,6 @@ export async function shipAutonomy(admin: FlagsmithAdmin, experimentId: number) 
       { params: { path }, body: {} as never },
     ),
   );
-  const override = await ensureSegmentOverride(admin, {
-    featureId: capability.id,
-    segmentId,
-    enabled: true,
-  });
   return { segmentOverride: override };
 }
 
